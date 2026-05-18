@@ -9,7 +9,9 @@ class SyncServiceImpl implements SyncService {
   final String baseUrl;
   final String username;
   final String password;
-  final Box cache;
+  /// Akzeptiert sowohl `Box` als auch `AccountScopedCache`.
+  /// Beide bieten dieselben get/put/delete-Methoden an, die wir hier nutzen.
+  final dynamic cache;
 
   // Wiederverwendbarer HTTP-Client mit Keep-Alive. Spart pro Sync-Pass
   // dutzende TLS-Handshakes gegenüber `http.get`, das pro Aufruf eine

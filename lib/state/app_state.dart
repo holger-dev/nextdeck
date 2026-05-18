@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -20,6 +21,9 @@ import '../services/deep_link_service.dart';
 import '../services/widget_service.dart';
 import '../sync/sync_service.dart';
 import '../sync/sync_service_impl.dart';
+import '../models/account.dart';
+import '../services/account_store.dart';
+import '../services/account_scoped_cache.dart';
 
 /// Keychain-Accessibility, die auch nach einem Reboot vor dem ersten Entsperren
 /// noch funktioniert (sobald das Gerät einmal entsperrt wurde). Ohne diesen
@@ -40,7 +44,40 @@ class AppState extends ChangeNotifier {
   );
   final CupertinoTabController tabController =
       CupertinoTabController(initialIndex: 1);
-  final Box cache = Hive.box('nextdeck_cache');
+  // Account-aware Wrapper um die Hive-Box. Verhält sich nach außen wie
+  // eine `Box` (get/put/delete), legt aber alle Keys unter `${accountId}__`
+  // ab. Bei Account-Switch ändert sich der Scope automatisch.
+  final AccountScopedCache cache =
+      AccountScopedCache(Hive.box('nextdeck_cache'));
+
+  // ---- Multi-Account state (1.9+) -----------------------------------------
+  late final AccountStore _accountStore = AccountStore(storage);
+  List<Account> _accounts = const [];
+  String? _activeAccountId;
+  bool _aggregationMode = false;
+  // Pro Account das zuletzt geöffnete Board, damit der Quick-Switcher
+  // beim Wechsel direkt dort landet, wo man zuletzt war.
+  final Map<String, int> _lastBoardByAccount = {};
+
+  List<Account> get accounts => List.unmodifiable(_accounts);
+  String? get activeAccountId => _activeAccountId;
+  Account? get activeAccount =>
+      _activeAccountId == null
+          ? null
+          : _accounts.firstWhere(
+              (a) => a.id == _activeAccountId,
+              orElse: () => _accounts.isNotEmpty
+                  ? _accounts.first
+                  : const Account(
+                      id: '',
+                      baseUrl: '',
+                      username: '',
+                      shortName: '',
+                      color: 0xFF1E88E5,
+                      createdAt: 0,
+                    ),
+            );
+  bool get aggregationMode => _aggregationMode;
 
   bool _initialized = false;
   bool _isDarkMode = false;
@@ -359,6 +396,73 @@ class AppState extends ChangeNotifier {
       cache.put('cache_migration_v2', true);
       debugPrint('[STATE init] Cache migration complete');
     }
+
+    // ---- Multi-Account-Setup (1.9+) ----------------------------------------
+    // 1) Legacy-Single-Login in neuen Account migrieren (falls noch nicht
+    //    geschehen). _baseUrl/_username/_password wurden eben aus den
+    //    legacy-keys gelesen; die Migration legt einen Default-Account an.
+    try {
+      await _accountStore.migrateLegacyIfNeeded();
+    } catch (e) {
+      debugPrint('[init] account migration failed: $e');
+    }
+
+    // 2) Account-Liste laden, aktiven Account bestimmen
+    _accounts = await _accountStore.loadAll();
+    _activeAccountId = await _accountStore.readActiveAccountId();
+    if (_activeAccountId == null && _accounts.isNotEmpty) {
+      _activeAccountId = _accounts.first.id;
+      await _accountStore.setActiveAccountId(_activeAccountId);
+    }
+
+    // 3) Cache-Keys auf Account-Prefix umziehen (nur einmal, idempotent)
+    if (_activeAccountId != null && _activeAccountId!.isNotEmpty) {
+      try {
+        final migrated =
+            await cache.migrateLegacyKeysToScope(_activeAccountId!);
+        if (migrated > 0) {
+          debugPrint('[init] migrated $migrated cache keys to account scope');
+        }
+        cache.setScope(_activeAccountId!);
+      } catch (e) {
+        debugPrint('[init] cache scope migration failed: $e');
+      }
+    }
+
+    // 4) Aggregations-Mode-Flag laden
+    _aggregationMode = await _accountStore.isAggregationMode();
+
+    // 5) lastBoardByAccount aus secure storage laden
+    final lastBoardsRaw = kc['last_board_by_account'];
+    if (lastBoardsRaw != null && lastBoardsRaw.isNotEmpty) {
+      try {
+        final m = jsonDecode(lastBoardsRaw);
+        if (m is Map) {
+          for (final entry in m.entries) {
+            final id = int.tryParse(entry.value.toString());
+            if (id != null) {
+              _lastBoardByAccount[entry.key.toString()] = id;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[init] last_board_by_account parse failed: $e');
+      }
+    }
+
+    // 6) Felder _baseUrl/_username/_password aus aktivem Account ableiten
+    //    (Fallback: legacy-keys, falls Migration aus irgendeinem Grund
+    //     nichts angelegt hat).
+    final activeAcc = activeAccount;
+    if (activeAcc != null && activeAcc.id.isNotEmpty) {
+      _baseUrl = activeAcc.baseUrl;
+      _username = activeAcc.username;
+      _password = await _accountStore.readPassword(activeAcc.id);
+      // Falls die Migration das Passwort noch nicht in den
+      // account-scoped Slot übernommen hat: legacy key als Fallback.
+      _password ??= kc['password'];
+    }
+
     _hydrateFromCache();
     if (_baseUrl != null && _username != null && _password != null) {
       try {
@@ -3744,6 +3848,180 @@ class AppState extends ChangeNotifier {
       _isSyncing = false;
       notifyListeners();
     }
+  }
+
+  // ============== Multi-Account API ==========================================
+  //
+  // Diese Methoden werden von der Settings-Page (Accounts-Sektion) und vom
+  // Quick-Switcher-Avatar genutzt. Sie kapseln den Account-Lifecycle inkl.
+  // Cache-Scope-Switch, SyncService-Neustart und Memory-Cleanup.
+
+  /// Wechselt den aktiven Account. Speichert vorher das gerade offene Board
+  /// als „last active" für den alten Account, damit ein Rück-Switch direkt
+  /// wieder dort landet.
+  Future<void> switchAccount(String accountId) async {
+    if (accountId == _activeAccountId) return;
+    final target = _accounts.firstWhere(
+      (a) => a.id == accountId,
+      orElse: () => const Account(
+          id: '',
+          baseUrl: '',
+          username: '',
+          shortName: '',
+          color: 0xFF1E88E5,
+          createdAt: 0),
+    );
+    if (target.id.isEmpty) return;
+
+    // 1) Aktuelles Board als last-active für den alten Account merken
+    if (_activeAccountId != null && _activeBoard != null) {
+      _lastBoardByAccount[_activeAccountId!] = _activeBoard!.id;
+      unawaited(_persistLastBoardByAccount());
+    }
+
+    // 2) Account-State umstellen
+    _activeAccountId = accountId;
+    await _accountStore.setActiveAccountId(accountId);
+    cache.setScope(accountId);
+    _baseUrl = target.baseUrl;
+    _username = target.username;
+    _password = await _accountStore.readPassword(accountId);
+
+    // 3) In-Memory-State des alten Accounts wegwerfen, sonst sieht der
+    //    User dessen Boards/Karten im neuen Kontext.
+    _boards = [];
+    _columnsByBoard.clear();
+    _activeBoard = null;
+    _stackLoaded.clear();
+    _stackLoading.clear();
+    _stopAutoSync();
+    _sync?.dispose();
+    _sync = null;
+
+    // 4) Neuen Account aus Cache hydratisieren
+    _hydrateFromCache();
+
+    // 5) Letztes Board des Ziel-Accounts wieder aktiv setzen (oder erstes
+    //    verfügbares, falls noch nie eines geöffnet wurde).
+    final lastBoardId = _lastBoardByAccount[accountId];
+    if (lastBoardId != null) {
+      final hits = _boards.where((b) => b.id == lastBoardId);
+      if (hits.isNotEmpty) _activeBoard = hits.first;
+    }
+    if (_activeBoard == null && _boards.isNotEmpty) {
+      _activeBoard = _boards.firstWhere(
+        (b) => !b.archived && !_hiddenBoards.contains(b.id),
+        orElse: () => _boards.first,
+      );
+    }
+
+    // 6) Sync-Service neu aufsetzen + initialen Fetch anstoßen
+    if (_baseUrl != null && _username != null && _password != null) {
+      _sync = SyncServiceImpl(
+          baseUrl: _baseUrl!,
+          username: _username!,
+          password: _password!,
+          cache: cache);
+      unawaited(_sync!.initSyncOnAppStart());
+      _startAutoSync();
+    }
+    notifyListeners();
+  }
+
+  /// Legt einen neuen Account an. Wird vom Settings-„Account hinzufügen"-
+  /// Flow gerufen, nachdem der User Server-URL + Login angegeben hat und
+  /// der Test-Login erfolgreich war.
+  Future<Account> createAccount({
+    required String baseUrl,
+    required String username,
+    required String password,
+    String? shortName,
+    int color = 0xFF1E88E5,
+  }) async {
+    final id = _accountStore.generateId();
+    final account = Account(
+      id: id,
+      baseUrl: baseUrl,
+      username: username,
+      shortName: shortName?.trim().isNotEmpty == true
+          ? shortName!.trim()
+          : AccountStore.deriveShortName(baseUrl),
+      color: color,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await _accountStore.addOrUpdate(account);
+    await _accountStore.savePassword(id, password);
+    _accounts = await _accountStore.loadAll();
+    notifyListeners();
+    return account;
+  }
+
+  /// Aktualisiert Kurzname/Farbe eines bestehenden Accounts.
+  Future<void> updateAccount({
+    required String accountId,
+    String? shortName,
+    int? color,
+    String? displayName,
+  }) async {
+    final idx = _accounts.indexWhere((a) => a.id == accountId);
+    if (idx < 0) return;
+    final next = _accounts[idx].copyWith(
+      shortName: shortName,
+      color: color,
+      displayName: displayName,
+    );
+    await _accountStore.addOrUpdate(next);
+    _accounts = await _accountStore.loadAll();
+    notifyListeners();
+  }
+
+  /// Entfernt einen Account inkl. Passwort. Wenn der gelöschte Account
+  /// gerade aktiv war, wechselt die App zum nächsten verfügbaren — falls
+  /// keiner mehr da ist, landet sie im „kein Account"-Zustand (Settings
+  /// fordern dann zum Login auf).
+  Future<void> deleteAccount(String accountId) async {
+    await _accountStore.remove(accountId);
+    _accounts = await _accountStore.loadAll();
+    _lastBoardByAccount.remove(accountId);
+    unawaited(_persistLastBoardByAccount());
+    if (_activeAccountId == accountId) {
+      if (_accounts.isNotEmpty) {
+        await switchAccount(_accounts.first.id);
+      } else {
+        _activeAccountId = null;
+        await _accountStore.setActiveAccountId(null);
+        _baseUrl = null;
+        _username = null;
+        _password = null;
+        _boards = [];
+        _columnsByBoard.clear();
+        _activeBoard = null;
+        _stopAutoSync();
+        _sync?.dispose();
+        _sync = null;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Schaltet den Aggregations-Modus (alle Boards aller Accounts sichtbar)
+  /// an oder aus. Phase-5-Implementierung folgt — aktuell wird nur das
+  /// Flag persistiert.
+  Future<void> setAggregationMode(bool enabled) async {
+    _aggregationMode = enabled;
+    await _accountStore.setAggregationMode(enabled);
+    notifyListeners();
+  }
+
+  Future<void> _persistLastBoardByAccount() async {
+    if (_lastBoardByAccount.isEmpty) {
+      await storage.delete(key: 'last_board_by_account');
+      return;
+    }
+    final m = <String, String>{};
+    _lastBoardByAccount.forEach((k, v) => m[k] = v.toString());
+    await storage.write(
+        key: 'last_board_by_account', value: jsonEncode(m));
   }
 }
 
