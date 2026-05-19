@@ -188,6 +188,93 @@ class AppState extends ChangeNotifier {
   /// um „Standard" vs. expliziten Wert unterscheiden zu können.
   int? boardSyncIntervalOverride(int boardId) => _boardSyncIntervals[boardId];
   List<Board> get boards => _boards;
+
+  // ---- Multi-Account Aggregation -------------------------------------------
+  // Boards aus *anderen* Accounts (geladen aus dem jeweiligen Cache-Scope),
+  // titel-präfixiert mit `[Kurzname] `. Werden nur dann zum sichtbaren
+  // Board-Set hinzugefügt, wenn `aggregationMode == true`.
+  List<Board> _aggregatedExtras = const [];
+  // boardId → accountId, für jeden „fremden" Board-Eintrag in _aggregatedExtras.
+  // Wird beim Tap auf ein fremdes Board genutzt, um vorher den Account zu
+  // wechseln. Achtung: Deck-Board-IDs sind nur PRO Server eindeutig — bei
+  // Kollisionen zwischen Servern bevorzugen wir den aktiven Account und
+  // lassen den Fremd-Eintrag aus _aggregatedExtras weg.
+  final Map<int, String> _foreignBoardOwner = {};
+
+  /// Liefert die Boards, die der User sehen soll: nur die des aktiven
+  /// Accounts (Standard) oder die Vereinigung aus allen Accounts
+  /// (Aggregations-Modus, Titel mit `[Kurzname] ` präfixiert).
+  List<Board> get visibleBoards =>
+      _aggregationMode && _aggregatedExtras.isNotEmpty
+          ? [..._boards, ..._aggregatedExtras]
+          : _boards;
+
+  /// Account-ID des „fremden" Owners eines Boards, oder null wenn das
+  /// Board zum aktiven Account gehört (oder der Modus aus ist).
+  String? ownerAccountIdFor(int boardId) => _foreignBoardOwner[boardId];
+
+  /// Liest die gecachten Boards aller *anderen* Accounts und baut
+  /// _aggregatedExtras + _foreignBoardOwner neu auf. Verwendet rohe
+  /// Box-Reads, da AccountScopedCache nur den aktuellen Scope kennt.
+  /// Im Aggregations-Modus sollte das nach jedem Account-Switch und
+  /// nach jedem refresh aufgerufen werden.
+  void _rebuildAggregatedBoards() {
+    _aggregatedExtras = const [];
+    _foreignBoardOwner.clear();
+    if (!_aggregationMode) return;
+    if (_accounts.length < 2) return;
+    final raw = cache.rawBox;
+    final activeIds = _boards.map((b) => b.id).toSet();
+    final extras = <Board>[];
+    for (final acc in _accounts) {
+      if (acc.id == _activeAccountId) continue;
+      final boardsRaw = raw.get('${acc.id}__boards');
+      if (boardsRaw is! List) continue;
+      for (final entry in boardsRaw) {
+        if (entry is! Map) continue;
+        try {
+          final original = Board.fromJson(Map<String, dynamic>.from(entry));
+          if (original.archived) continue;
+          if (activeIds.contains(original.id)) continue;
+          if (_foreignBoardOwner.containsKey(original.id)) continue; // first wins
+          final prefixed = Board(
+            id: original.id,
+            title: '[${acc.shortName}] ${original.title}',
+            color: original.color,
+            archived: original.archived,
+          );
+          extras.add(prefixed);
+          _foreignBoardOwner[original.id] = acc.id;
+        } catch (_) {
+          // ignore malformed entry
+        }
+      }
+    }
+    extras.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    _aggregatedExtras = List.unmodifiable(extras);
+  }
+
+  /// Öffnet ein Board und wechselt vorher den Account, falls das Board
+  /// nicht zum aktiven Account gehört. Gibt true zurück, wenn das Board
+  /// danach aktiv ist (egal ob Switch nötig war).
+  Future<bool> openBoardCrossAccount(int boardId) async {
+    final ownerId = _foreignBoardOwner[boardId];
+    if (ownerId != null && ownerId != _activeAccountId) {
+      await switchAccount(ownerId);
+    }
+    final target = _boards.firstWhere(
+      (b) => b.id == boardId,
+      orElse: () => Board.empty(),
+    );
+    if (target.id == -1) return false;
+    await setActiveBoard(target);
+    if (columnsForBoard(target.id).isEmpty) {
+      try {
+        await refreshColumnsFor(target);
+      } catch (_) {}
+    }
+    return true;
+  }
   List<deck.Column> columnsForActiveBoard() =>
       _activeBoard == null ? [] : (_columnsByBoard[_activeBoard!.id] ?? []);
   List<deck.Column> columnsForBoard(int boardId) =>
@@ -1120,6 +1207,37 @@ class AppState extends ChangeNotifier {
       storage.write(key: 'username', value: _username),
       storage.write(key: 'password', value: _password),
     ]);
+
+    // ---- Multi-Account: aktiven Account im Store mitziehen --------------
+    // Die klassische Konto-Sektion schreibt weiterhin in Legacy-Keys (für
+    // Single-Account-Builds), aber wir spiegeln sie zusätzlich in den
+    // Account-Store, damit Multi-Account konsistent bleibt.
+    try {
+      if (_activeAccountId != null && _activeAccountId!.isNotEmpty) {
+        final existing =
+            _accounts.firstWhere((a) => a.id == _activeAccountId);
+        final updated = existing.copyWith(
+          baseUrl: _baseUrl,
+          username: _username,
+        );
+        await _accountStore.addOrUpdate(updated);
+        await _accountStore.savePassword(updated.id, _password!);
+        _accounts = await _accountStore.loadAll();
+      } else {
+        // Erster Login überhaupt → neuen Default-Account anlegen.
+        final newAccount = await createAccount(
+          baseUrl: _baseUrl!,
+          username: _username!,
+          password: _password!,
+        );
+        _activeAccountId = newAccount.id;
+        await _accountStore.setActiveAccountId(newAccount.id);
+        cache.setScope(newAccount.id);
+      }
+    } catch (e) {
+      debugPrint('[setCredentials] account-store sync failed: $e');
+    }
+
     if (changedServer) {
       _clearAllServerCaches();
     }
@@ -1453,6 +1571,7 @@ class AppState extends ChangeNotifier {
 
     final previousBoardIds = _boards.map((b) => b.id).toSet();
     _boards = updatedBoards;
+    _rebuildAggregatedBoards();
     // Update only the boards that were returned from the server, keep others
     for (final entry in updatedColumns.entries) {
       _columnsByBoard[entry.key] = entry.value;
@@ -3431,6 +3550,9 @@ class AppState extends ChangeNotifier {
     if (_dueNotificationsEnabled && Platform.isIOS) {
       unawaited(_rescheduleDueNotificationsFromMemory());
     }
+    // Nach jedem Cache-Hydrate auch das Fremd-Board-Set neu bauen
+    // (Aggregations-Modus). Tut nichts, wenn der Modus aus ist.
+    _rebuildAggregatedBoards();
   }
 
   void setBoardHidden(int boardId, bool hidden) {
@@ -3952,6 +4074,7 @@ class AppState extends ChangeNotifier {
     await _accountStore.addOrUpdate(account);
     await _accountStore.savePassword(id, password);
     _accounts = await _accountStore.loadAll();
+    _rebuildAggregatedBoards();
     notifyListeners();
     return account;
   }
@@ -3972,6 +4095,7 @@ class AppState extends ChangeNotifier {
     );
     await _accountStore.addOrUpdate(next);
     _accounts = await _accountStore.loadAll();
+    _rebuildAggregatedBoards();
     notifyListeners();
   }
 
@@ -4001,15 +4125,20 @@ class AppState extends ChangeNotifier {
         _sync = null;
       }
     }
+    _rebuildAggregatedBoards();
     notifyListeners();
   }
 
   /// Schaltet den Aggregations-Modus (alle Boards aller Accounts sichtbar)
-  /// an oder aus. Phase-5-Implementierung folgt — aktuell wird nur das
-  /// Flag persistiert.
+  /// an oder aus. Im Aggregations-Modus erweitert sich `visibleBoards` um
+  /// die (gecachten) Boards der nicht-aktiven Accounts — jeweils mit
+  /// `[Kurzname] `-Titel-Prefix. Beim Tap auf ein fremdes Board wechselt
+  /// die App vorher den Account (siehe openBoardCrossAccount).
   Future<void> setAggregationMode(bool enabled) async {
+    if (_aggregationMode == enabled) return;
     _aggregationMode = enabled;
     await _accountStore.setAggregationMode(enabled);
+    _rebuildAggregatedBoards();
     notifyListeners();
   }
 

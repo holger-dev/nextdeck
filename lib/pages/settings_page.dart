@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../models/board.dart';
 import '../services/log_service.dart';
 import '../l10n/app_localizations.dart';
+import '../models/account.dart';
 import '../theme/app_theme.dart';
 import '../theme/design_tokens.dart';
 import 'debug_log_page.dart';
@@ -29,6 +30,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _hostValid = true;
   bool _slashMode = false;
   bool _sectionAccountOpen = true;
+  bool _sectionAccountsListOpen = true;
   bool _sectionHelpOpen = false;
   bool _sectionStartupOpen = false;
   bool _sectionNotificationsOpen = false;
@@ -351,6 +353,85 @@ class _SettingsPageState extends State<SettingsPage> {
                               ? CupertinoColors.activeGreen
                               : CupertinoColors.destructiveRed)),
                 ],
+              ],
+            ),
+
+            // ---- Accounts (Multi-Server-Support) ----
+            const SizedBox(height: 16),
+            _SettingsSection(
+              title: 'Accounts',
+              expanded: _sectionAccountsListOpen,
+              isDarkMode: app.isDarkMode,
+              onToggle: () => setState(
+                  () => _sectionAccountsListOpen = !_sectionAccountsListOpen),
+              children: [
+                const Text(
+                  'Verbinde Next Deck mit mehreren Nextcloud-Instanzen. '
+                  'Wechsle über das Avatar-Icon oben rechts — oder zeige '
+                  'mit „Alle Accounts vereinen" alle Boards aller Konten '
+                  'in einer gemeinsamen Übersicht.',
+                  style: TextStyle(
+                      color: CupertinoColors.systemGrey, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+
+                // Account-Liste
+                for (final a in app.accounts) _AccountRow(
+                      account: a,
+                      isActive: a.id == app.activeAccountId,
+                      onTap: () => _editAccountSheet(a),
+                      onSwitch: () => app.switchAccount(a.id),
+                    ),
+
+                if (app.accounts.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text('Noch keine Accounts angelegt.',
+                        style: TextStyle(
+                            color: CupertinoColors.systemGrey, fontSize: 13)),
+                  ),
+
+                const SizedBox(height: 8),
+                CupertinoButton(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  onPressed: _addAccountSheet,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: const [
+                      Icon(CupertinoIcons.add_circled, size: 18),
+                      SizedBox(width: 6),
+                      Text('Account hinzufügen'),
+                    ],
+                  ),
+                ),
+
+                // „Alle Accounts vereinen" — Toggle für die gemeinsame
+                // Board-Übersicht über alle verbundenen Nextcloud-Instanzen.
+                const SizedBox(height: 14),
+                Row(children: [
+                  const Expanded(
+                    child: Text(
+                      'Alle Accounts vereinen',
+                      style: TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  CupertinoSwitch(
+                    value: app.aggregationMode,
+                    onChanged: (v) => app.setAggregationMode(v),
+                  ),
+                ]),
+                const SizedBox(height: 4),
+                const Text(
+                  'Zeigt in der Übersicht die Boards aller verbundenen '
+                  'Accounts in einer gemeinsamen Liste — Boards aus anderen '
+                  'Konten erhalten den Kurznamen als Präfix, z. B. '
+                  '„[Privat] Familienplanung". Beim Antippen wechselt die '
+                  'App automatisch in den jeweiligen Account.',
+                  style: TextStyle(
+                      color: CupertinoColors.systemGrey, fontSize: 12),
+                ),
               ],
             ),
             const SizedBox(height: 16),
@@ -1299,6 +1380,237 @@ class _BoardPicker extends StatelessWidget {
       ),
     );
   }
+
+  // ============ Multi-Account UI Helpers ====================================
+
+  /// Modal zum Hinzufügen eines neuen Accounts. Login-Test ist vereinfacht
+  /// auf URL/User/Pass; nach erfolgreichem Submit wird der Account angelegt
+  /// und der App-State synchronisiert sich automatisch via createAccount().
+  Future<void> _addAccountSheet() async {
+    final urlCtrl = TextEditingController();
+    final userCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final shortCtrl = TextEditingController();
+    bool saving = false;
+    String? errorMsg;
+
+    await showCupertinoModalPopup(
+      context: context,
+      builder: (sheetCtx) {
+        return StatefulBuilder(builder: (ctx, setS) {
+          return AnimatedPadding(
+            padding: EdgeInsets.only(
+                bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+            child: CupertinoActionSheet(
+              title: const Text('Account hinzufügen'),
+              message: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    CupertinoTextField(
+                      controller: urlCtrl,
+                      placeholder: 'Server-URL (z. B. nc.example.com)',
+                      keyboardType: TextInputType.url,
+                      textCapitalization: TextCapitalization.none,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                    ),
+                    const SizedBox(height: 8),
+                    CupertinoTextField(
+                      controller: userCtrl,
+                      placeholder: 'Benutzername',
+                      autocorrect: false,
+                      enableSuggestions: false,
+                    ),
+                    const SizedBox(height: 8),
+                    CupertinoTextField(
+                      controller: passCtrl,
+                      placeholder: 'App-Passwort',
+                      obscureText: true,
+                    ),
+                    const SizedBox(height: 8),
+                    CupertinoTextField(
+                      controller: shortCtrl,
+                      placeholder: 'Kurzname (optional, z. B. Privat)',
+                    ),
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 6),
+                      Text(errorMsg!,
+                          style: const TextStyle(
+                              color: CupertinoColors.destructiveRed,
+                              fontSize: 12)),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                CupertinoActionSheetAction(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final url = urlCtrl.text.trim();
+                          final user = userCtrl.text.trim();
+                          final pass = passCtrl.text;
+                          if (url.isEmpty || user.isEmpty || pass.isEmpty) {
+                            setS(() => errorMsg =
+                                'URL, Benutzername und Passwort sind Pflicht.');
+                            return;
+                          }
+                          setS(() {
+                            saving = true;
+                            errorMsg = null;
+                          });
+                          try {
+                            await context.read<AppState>().createAccount(
+                                  baseUrl: url,
+                                  username: user,
+                                  password: pass,
+                                  shortName: shortCtrl.text.trim().isEmpty
+                                      ? null
+                                      : shortCtrl.text.trim(),
+                                );
+                            if (mounted) Navigator.of(sheetCtx).pop();
+                          } catch (e) {
+                            setS(() {
+                              errorMsg = 'Fehler: $e';
+                              saving = false;
+                            });
+                          }
+                        },
+                  child: saving
+                      ? const CupertinoActivityIndicator()
+                      : const Text('Anlegen'),
+                ),
+              ],
+              cancelButton: CupertinoActionSheetAction(
+                isDefaultAction: true,
+                onPressed: () => Navigator.of(sheetCtx).pop(),
+                child: const Text('Abbrechen'),
+              ),
+            ),
+          );
+        });
+      },
+    );
+  }
+
+  /// Edit-Sheet für einen bestehenden Account: Kurzname & Farbe ändern,
+  /// oder Account löschen.
+  Future<void> _editAccountSheet(Account a) async {
+    final shortCtrl = TextEditingController(text: a.shortName);
+    final colors = const [
+      0xFF1E88E5, 0xFF43A047, 0xFFF4511E, 0xFF8E24AA,
+      0xFF00ACC1, 0xFF3949AB, 0xFFD81B60, 0xFF00897B,
+    ];
+    int selectedColor = a.color;
+
+    await showCupertinoModalPopup(
+      context: context,
+      builder: (sheetCtx) {
+        return StatefulBuilder(builder: (ctx, setS) {
+          return CupertinoActionSheet(
+            title: Text(a.label),
+            message: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  CupertinoTextField(
+                    controller: shortCtrl,
+                    placeholder: 'Kurzname',
+                  ),
+                  const SizedBox(height: 12),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Farbe',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final c in colors)
+                        GestureDetector(
+                          onTap: () => setS(() => selectedColor = c),
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: Color(c),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: selectedColor == c
+                                    ? CupertinoColors.label.resolveFrom(ctx)
+                                    : CupertinoColors.systemGrey4,
+                                width: selectedColor == c ? 3 : 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              CupertinoActionSheetAction(
+                onPressed: () async {
+                  await context.read<AppState>().updateAccount(
+                        accountId: a.id,
+                        shortName: shortCtrl.text.trim().isEmpty
+                            ? a.shortName
+                            : shortCtrl.text.trim(),
+                        color: selectedColor,
+                      );
+                  if (mounted) Navigator.of(sheetCtx).pop();
+                },
+                child: const Text('Speichern'),
+              ),
+              CupertinoActionSheetAction(
+                isDestructiveAction: true,
+                onPressed: () async {
+                  Navigator.of(sheetCtx).pop();
+                  final confirm = await showCupertinoDialog<bool>(
+                    context: context,
+                    builder: (dCtx) => CupertinoAlertDialog(
+                      title: const Text('Account entfernen?'),
+                      content: Text(
+                          'Lokale Daten von „${a.shortName}" werden gelöscht. '
+                          'Auf dem Server bleibt alles unverändert.'),
+                      actions: [
+                        CupertinoDialogAction(
+                            onPressed: () => Navigator.of(dCtx).pop(false),
+                            child: const Text('Abbrechen')),
+                        CupertinoDialogAction(
+                            isDestructiveAction: true,
+                            onPressed: () => Navigator.of(dCtx).pop(true),
+                            child: const Text('Entfernen')),
+                      ],
+                    ),
+                  );
+                  if (confirm == true && mounted) {
+                    await context.read<AppState>().deleteAccount(a.id);
+                  }
+                },
+                child: const Text('Account entfernen'),
+              ),
+            ],
+            cancelButton: CupertinoActionSheetAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.of(sheetCtx).pop(),
+              child: const Text('Schließen'),
+            ),
+          );
+        });
+      },
+    );
+  }
 }
 
 class _SettingsSection extends StatelessWidget {
@@ -1367,6 +1679,107 @@ class _Divider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(height: 1, color: CupertinoColors.separator);
+  }
+}
+
+/// Eine Zeile in der Accounts-Liste: Avatar + Label + aktiv-Marker.
+/// Tap auf die Zeile öffnet das Edit-Sheet; Tap auf den Switch-Button
+/// (falls nicht aktiv) wechselt direkt zum Account.
+class _AccountRow extends StatelessWidget {
+  final Account account;
+  final bool isActive;
+  final VoidCallback onTap;
+  final VoidCallback onSwitch;
+  const _AccountRow({
+    required this.account,
+    required this.isActive,
+    required this.onTap,
+    required this.onSwitch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final initials = _initialsFor(account);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: Color(account.color),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isActive
+                      ? CupertinoColors.activeGreen
+                      : CupertinoColors.systemGrey4,
+                  width: isActive ? 2.5 : 1,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                initials,
+                style: const TextStyle(
+                  color: CupertinoColors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    account.shortName,
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    account.label,
+                    style: const TextStyle(
+                        fontSize: 12, color: CupertinoColors.systemGrey),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            if (isActive)
+              const Icon(CupertinoIcons.checkmark_seal_fill,
+                  color: CupertinoColors.activeGreen, size: 20)
+            else
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 10, vertical: 4),
+                onPressed: onSwitch,
+                child: const Text('Wechseln',
+                    style: TextStyle(fontSize: 13)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _initialsFor(Account a) {
+    final src = a.shortName.isNotEmpty ? a.shortName : a.username;
+    final parts = src
+        .split(RegExp(r'[\s._-]+'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) {
+      return parts.first.substring(0, parts.first.length >= 2 ? 2 : 1)
+          .toUpperCase();
+    }
+    return (parts[0][0] + parts[1][0]).toUpperCase();
   }
 }
 

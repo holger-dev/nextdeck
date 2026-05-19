@@ -20,6 +20,7 @@ import 'stack_reorder_page.dart';
 import '../theme/app_theme.dart';
 import '../theme/design_tokens.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/account_switcher_avatar.dart';
 import '../l10n/app_localizations.dart';
 import '../navigation/nav_keys.dart';
 
@@ -443,6 +444,7 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
                 size: 22,
                 color: txtColor),
           ),
+          const AccountSwitcherAvatar(),
           CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => _showBoardMenu(context, l10n),

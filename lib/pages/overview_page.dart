@@ -115,7 +115,7 @@ class _OverviewPageState extends State<OverviewPage> {
                 label: L10n.of(context).newBoard,
                 onTap: () => _createBoard(context),
               ),
-              if (app.boards.isEmpty) ...[
+              if (app.visibleBoards.isEmpty) ...[
                 Text(L10n.of(context).noBoardsLoaded),
               ] else if (app.activeBoard != null) ...[
                 const SizedBox(height: 8),
@@ -148,7 +148,7 @@ class _OverviewPageState extends State<OverviewPage> {
                   builder: (ctx, cns) {
                     final isTablet =
                         MediaQuery.of(ctx).size.shortestSide >= 600;
-                    final visibleBoards = app.boards
+                    final visibleBoards = app.visibleBoards
                         .where((b) => !b.archived)
                         .where((b) =>
                             b.id != app.activeBoard!.id &&
@@ -206,7 +206,7 @@ class _OverviewPageState extends State<OverviewPage> {
                   builder: (ctx, cns) {
                     final isTablet =
                         MediaQuery.of(ctx).size.shortestSide >= 600;
-                    final visibleBoards = app.boards
+                    final visibleBoards = app.visibleBoards
                         .where((b) => !b.archived && !app.isBoardHidden(b.id))
                         .where((b) =>
                             _query.isEmpty ||
@@ -701,7 +701,7 @@ class _BoardSummary extends StatelessWidget {
     }
 
     // Use Nextcloud board color when available; fallback to app palette
-    final b = app.boards.firstWhere((x) => x.id == boardId,
+    final b = app.visibleBoards.firstWhere((x) => x.id == boardId,
         orElse: () => Board(id: boardId, title: title));
     final strong =
         AppTheme.boardColorFrom(b.color) ?? AppTheme.boardStrongColor(index);
@@ -715,8 +715,6 @@ class _BoardSummary extends StatelessWidget {
 
     return GestureDetector(
       onTap: () async {
-        final board = app.boards
-            .firstWhere((b) => b.id == boardId, orElse: () => app.boards.first);
         // Use root navigator context to avoid using a disposed context after tab switch
         final rootNav = Navigator.of(context, rootNavigator: true);
         showCupertinoDialog(
@@ -744,9 +742,21 @@ class _BoardSummary extends StatelessWidget {
           ),
         );
         try {
-          await app.setActiveBoard(board);
-          if (app.columnsForBoard(board.id).isEmpty) {
-            await app.refreshColumnsFor(board);
+          // Aggregations-Modus: gehört das Board zu einem anderen Account?
+          // openBoardCrossAccount() switcht ggf. den Account und öffnet
+          // dann das Board.
+          if (app.ownerAccountIdFor(boardId) != null) {
+            await app.openBoardCrossAccount(boardId);
+          } else {
+            final board = app.boards.firstWhere(
+                (b) => b.id == boardId,
+                orElse: () => app.boards.isNotEmpty
+                    ? app.boards.first
+                    : Board(id: boardId, title: title));
+            await app.setActiveBoard(board);
+            if (app.columnsForBoard(board.id).isEmpty) {
+              await app.refreshColumnsFor(board);
+            }
           }
           app.selectTab(1);
         } finally {
