@@ -11,6 +11,7 @@ import '../models/column.dart' as deck;
 import '../theme/app_theme.dart';
 import '../theme/design_tokens.dart';
 import '../l10n/app_localizations.dart';
+import '../widgets/nav_icon_button.dart';
 import 'board_search_page.dart';
 import 'stack_reorder_page.dart';
 
@@ -56,10 +57,9 @@ class _OverviewPageState extends State<OverviewPage> {
       backgroundColor: AppTheme.appBackground(app),
       navigationBar: CupertinoNavigationBar(
         // NC 2.0: NavBar-Aktionen als GlassIconButton — identisch zum Board
-        leading: GlassIconButton(
-          size: 38,
-          icon: Icon(CupertinoIcons.search,
-              size: 19, color: CupertinoColors.label.resolveFrom(context)),
+        leading: NavIconButton(
+          icon: CupertinoIcons.search,
+          label: L10n.of(context).search,
           onPressed: () => Navigator.of(context).push(CupertinoPageRoute(
               builder: (_) =>
                   const BoardSearchPage(initialScope: SearchScope.all))),
@@ -73,11 +73,9 @@ class _OverviewPageState extends State<OverviewPage> {
                     width: 38,
                     height: 38,
                     child: Center(child: CupertinoActivityIndicator()))
-                : GlassIconButton(
-                    size: 38,
-                    icon: Icon(CupertinoIcons.refresh,
-                        size: 19,
-                        color: CupertinoColors.label.resolveFrom(context)),
+                : NavIconButton(
+                    icon: CupertinoIcons.refresh,
+                    label: L10n.of(context).refresh,
                     onPressed: () async {
                       // Use new sync system instead of old refreshBoards/refreshColumnsFor
                       await app.runWithSyncing(() async {

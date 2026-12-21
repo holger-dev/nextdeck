@@ -4,7 +4,6 @@ import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:provider/provider.dart';
-import 'package:intl/intl.dart';
 import 'package:flutter/material.dart'
     show ReorderableListView, ReorderableDelayedDragStartListener;
 import 'dart:async';
@@ -23,8 +22,10 @@ import '../theme/app_theme.dart';
 import '../theme/design_tokens.dart';
 import '../widgets/skeleton.dart';
 import '../l10n/app_localizations.dart';
+import '../widgets/nav_icon_button.dart';
 import '../navigation/nav_keys.dart';
 import '../utils/description_preview.dart';
+import '../utils/due_format.dart';
 
 const TextStyle _destructiveActionTextStyle =
     TextStyle(color: CupertinoColors.destructiveRed);
@@ -376,7 +377,10 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
                       // NC 2.0 Feedback-Fix: direkt über der Tab-Bar-Pill
                       // (statt weit oben im leeren Raum zu schweben).
                       bottom: MediaQuery.of(context).padding.bottom + 92,
-                      child: GlassButton(
+                      child: Semantics(
+                        label: L10n.of(context).addCard,
+                        button: true,
+                        child: GlassButton(
                         // Feedback-Fix: opaker Farbkern in kräftiger
                         // Board-Farbe — reines Glas war auf gleichfarbigem
                         // Board-Hintergrund fast unsichtbar.
@@ -418,6 +422,7 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
                           await _showCreateCard(context, board.id, columnId);
                         },
                       ),
+                      ),
                     ),
                 ],
               ),
@@ -457,9 +462,10 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
         children: [
           // Suche immer oben links erreichbar — hier im Scope des
           // aktuellen Boards (umschaltbar auf alle Boards in der Suche).
-          GlassIconButton(
-            size: 38,
-            icon: Icon(CupertinoIcons.search, size: 19, color: txtColor),
+          NavIconButton(
+            icon: CupertinoIcons.search,
+            label: l10n.search,
+            color: txtColor,
             onPressed: () {
               Navigator.of(context).push(
                   CupertinoPageRoute(builder: (_) => const BoardSearchPage()));
@@ -512,20 +518,24 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
               ),
             ),
           ),
-          GlassIconButton(
-            size: 38,
-            icon: Icon(
-                app.upcomingAssignedOnly
-                    ? CupertinoIcons.person_fill
-                    : CupertinoIcons.person,
-                size: 19,
-                color: txtColor),
+          NavIconButton(
+            icon: app.upcomingAssignedOnly
+                ? CupertinoIcons.person_fill
+                : CupertinoIcons.person,
+            label: app.upcomingAssignedOnly
+                ? l10n.showAllCards
+                : l10n.showOnlyMyCardsLabel,
+            color: txtColor,
             onPressed: () {
               app.setUpcomingAssignedOnly(!app.upcomingAssignedOnly);
             },
           ),
           const SizedBox(width: 8),
-          _buildBoardMenuButton(context, app, board, txtColor, l10n),
+          Semantics(
+            label: l10n.boardMenu,
+            button: true,
+            child: _buildBoardMenuButton(context, app, board, txtColor, l10n),
+          ),
         ],
       ),
     );
@@ -552,14 +562,6 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
               await app.refreshBoards(forceNetwork: true);
               await app.refreshSingleBoard(board.id);
             });
-          },
-        ),
-        GlassMenuItem(
-          title: l10n.search,
-          icon: const Icon(CupertinoIcons.search),
-          onTap: () {
-            Navigator.of(context).push(
-                CupertinoPageRoute(builder: (_) => const BoardSearchPage()));
           },
         ),
         if (columns.isNotEmpty)
@@ -924,95 +926,160 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
   }
 
   Future<void> _showCreateCard(
-      BuildContext context, int boardId, int columnId) async {
-    final titleCtrl = TextEditingController();
-    final app = context.read<AppState>();
-    // Einheitliche Bottom-Sheet UI für Phone und iPad, Titel im Content für volle Sichtbarkeit
-    await showCupertinoModalPopup(
+      BuildContext context, int boardId, int columnId) {
+    return showCupertinoModalPopup<void>(
       context: context,
-      builder: (sheetCtx) {
-        // Derive card base color from target column for contrast-aware text in the field
-        final cols = app.columnsForActiveBoard();
-        final colIdx = cols.indexWhere((c) => c.id == columnId);
-        final neutralBase = AppTheme.neutralCardBase(app);
-        final baseForCards = app.cardColorsFromLabels
-            ? (app.smartColors && colIdx >= 0
-                ? AppTheme.preferredColumnColor(app, cols[colIdx].title, colIdx)
-                : neutralBase)
-            : neutralBase;
-        final tileBg = AppTheme.cardBgFromBase(app, const [], baseForCards, 0);
-        final inputColor = AppTheme.textOn(tileBg);
-        return AnimatedPadding(
-          padding: EdgeInsets.only(
-              bottom: MediaQuery.of(sheetCtx).viewInsets.bottom),
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-          child: CupertinoActionSheet(
-            message: StatefulBuilder(
-              builder: (ctx, setS) => Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 80),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        L10n.of(ctx).newCard,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 10),
-                      CupertinoTextField(
-                        controller: titleCtrl,
-                        placeholder: L10n.of(ctx).title,
-                        autofocus: true,
-                        style: TextStyle(color: inputColor),
-                        placeholderStyle:
-                            TextStyle(color: inputColor.withOpacity(0.6)),
-                        cursorColor: inputColor,
-                        decoration: BoxDecoration(
-                          color: tileBg,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        onChanged: (_) => setS(() {}),
-                        onSubmitted: (v) async {
-                          final t = v.trim();
-                          if (t.isEmpty) return;
-                          Navigator.of(sheetCtx).pop();
-                          await app.createCard(
-                              boardId: boardId, columnId: columnId, title: t);
-                        },
-                      ),
-                    ],
-                  ),
+      builder: (_) => _NewCardSheet(boardId: boardId, columnId: columnId),
+    );
+  }
+}
+
+/// Blatt für eine neue Karte: Titel und optional Beschreibung. Schließt erst,
+/// wenn die Karte wirklich angelegt ist — der Text geht bei einem Fehler
+/// nicht verloren.
+class _NewCardSheet extends StatefulWidget {
+  final int boardId;
+  final int columnId;
+  const _NewCardSheet({required this.boardId, required this.columnId});
+
+  @override
+  State<_NewCardSheet> createState() => _NewCardSheetState();
+}
+
+class _NewCardSheetState extends State<_NewCardSheet> {
+  final _title = TextEditingController();
+  final _description = TextEditingController();
+  bool _saving = false;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _title.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _description.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final title = _title.text.trim();
+    if (title.isEmpty || _saving) return;
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    final description = _description.text.trim();
+    try {
+      await context.read<AppState>().createCard(
+          boardId: widget.boardId,
+          columnId: widget.columnId,
+          title: title,
+          description: description.isEmpty ? null : description);
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      debugPrint('[board] create card failed: $e');
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _failed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final label = CupertinoColors.label.resolveFrom(context);
+    return AnimatedPadding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      duration: DT.durationFast,
+      curve: Curves.easeOut,
+      child: Center(
+        heightFactor: 1,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 640),
+          decoration: BoxDecoration(
+            color: CupertinoColors.systemBackground.resolveFrom(context),
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(DT.radiusXl)),
+          ),
+          child: SafeArea(
+            top: false,
+            bottom: keyboard == 0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    CupertinoButton(
+                      onPressed:
+                          _saving ? null : () => Navigator.of(context).pop(),
+                      child: Text(l10n.cancel),
+                    ),
+                    Expanded(
+                      child: Text(l10n.newCard,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: CupertinoTheme.of(context)
+                              .textTheme
+                              .navTitleTextStyle),
+                    ),
+                    CupertinoButton(
+                      onPressed: _saving || _title.text.trim().isEmpty
+                          ? null
+                          : _submit,
+                      child: _saving
+                          ? const CupertinoActivityIndicator()
+                          : Text(l10n.addValue,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-            actions: [
-              CupertinoActionSheetAction(
-                onPressed: () async {
-                  final t = titleCtrl.text.trim();
-                  Navigator.of(sheetCtx).pop();
-                  if (t.isEmpty) return;
-                  await app.createCard(
-                      boardId: boardId, columnId: columnId, title: t);
-                },
-                child: Text(L10n.of(sheetCtx).create),
-              ),
-            ],
-            cancelButton: CupertinoActionSheetAction(
-              onPressed: () => Navigator.of(sheetCtx).pop(),
-              isDefaultAction: true,
-              child: Text(L10n.of(sheetCtx).cancel),
+                CupertinoTextField(
+                  controller: _title,
+                  autofocus: true,
+                  placeholder: l10n.title,
+                  textCapitalization: TextCapitalization.sentences,
+                  textInputAction: TextInputAction.done,
+                  decoration: null,
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  style: TextStyle(
+                      fontSize: 22, fontWeight: FontWeight.w700, color: label),
+                  // Tastatur offen lassen, falls das Anlegen scheitert
+                  onEditingComplete: _submit,
+                ),
+                CupertinoTextField(
+                  controller: _description,
+                  placeholder: l10n.addDescription,
+                  textCapitalization: TextCapitalization.sentences,
+                  minLines: 2,
+                  maxLines: 6,
+                  decoration: null,
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                  style: TextStyle(color: label),
+                ),
+                if (_failed)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                    child: Text(l10n.createCardFailed,
+                        style: TextStyle(
+                            color: CupertinoColors.destructiveRed
+                                .resolveFrom(context))),
+                  ),
+              ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
-    // Leak-Fix: Sheet-Controller nach Schließen freigeben (Text wurde
-    // vor dem Pop bereits ausgelesen).
-    titleCtrl.dispose();
   }
 }
 
@@ -1192,7 +1259,7 @@ class _ColumnViewState extends State<_ColumnView> {
                                       const EdgeInsets.symmetric(vertical: 6),
                                   child: _CardTile(
                                     title: card.title,
-                                    subtitle: _markdownPreviewLine(
+                                    subtitle: markdownPreviewLine(
                                         card.description ?? ''),
                                     labels: card.labels,
                                     assignees: card.assignees,
@@ -1374,7 +1441,7 @@ class _ColumnViewState extends State<_ColumnView> {
                                       opacity: 0.4,
                                       child: _CardTile(
                                         title: card.title,
-                                        subtitle: _markdownPreviewLine(
+                                        subtitle: markdownPreviewLine(
                                             card.description ?? ''),
                                         labels: card.labels,
                                         assignees: card.assignees,
@@ -1616,7 +1683,7 @@ class _ColumnViewState extends State<_ColumnView> {
                                       },
                                       child: _CardTile(
                                         title: card.title,
-                                        subtitle: _markdownPreviewLine(
+                                        subtitle: markdownPreviewLine(
                                             card.description ?? ''),
                                         labels: card.labels,
                                         assignees: card.assignees,
@@ -1676,7 +1743,7 @@ class _ColumnViewState extends State<_ColumnView> {
                                     const EdgeInsets.symmetric(vertical: 6),
                                 child: _CardTile(
                                   title: card.title,
-                                  subtitle: _markdownPreviewLine(
+                                  subtitle: markdownPreviewLine(
                                       card.description ?? ''),
                                   labels: card.labels,
                                   assignees: card.assignees,
@@ -1886,7 +1953,7 @@ class _ColumnViewState extends State<_ColumnView> {
                                             opacity: 0.4,
                                             child: _CardTile(
                                               title: card.title,
-                                              subtitle: _markdownPreviewLine(
+                                              subtitle: markdownPreviewLine(
                                                   card.description ?? ''),
                                               labels: card.labels,
                                               assignees: card.assignees,
@@ -1926,7 +1993,7 @@ class _ColumnViewState extends State<_ColumnView> {
                                           },
                                           child: _CardTile(
                                             title: card.title,
-                                            subtitle: _markdownPreviewLine(
+                                            subtitle: markdownPreviewLine(
                                                 card.description ?? ''),
                                             labels: card.labels,
                                             assignees: card.assignees,
@@ -2468,20 +2535,22 @@ class _CardTile extends StatelessWidget {
                         final isOverdue = !isDone && due!.isBefore(now);
                         final hoursTo = due!.difference(now).inHours;
                         final Color dueColor = isDone
-                            ? CupertinoColors.activeGreen
+                            ? AppTheme.dueDone
                             : isOverdue
-                                ? CupertinoColors.systemRed
-                                : (hoursTo <= 24
-                                    ? CupertinoColors.activeOrange
-                                    : textColor.withOpacity(0.9));
+                                ? AppTheme.dueOverdue
+                                : AppTheme.dueSoon;
                         final bool tinted =
                             isDone || isOverdue || hoursTo <= 24;
+                        // Weiß auf Vollfarbe statt Rot auf farbiger Karte
+                        final Color dueText = tinted
+                            ? CupertinoColors.white
+                            : textColor.withOpacity(0.9);
                         return Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
                             color: tinted
-                                ? dueColor.withOpacity(0.16)
+                                ? dueColor
                                 : textColor.withOpacity(0.08),
                             borderRadius:
                                 BorderRadius.circular(DT.radiusFull),
@@ -2494,14 +2563,14 @@ class _CardTile extends StatelessWidget {
                                       ? CupertinoIcons.checkmark_circle_fill
                                       : CupertinoIcons.time,
                                   size: 13,
-                                  color: dueColor),
+                                  color: dueText),
                               const SizedBox(width: 4),
                               Text(
-                                _formatDue(due!),
+                                formatDue(due!),
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
-                                  color: dueColor,
+                                  color: dueText,
                                 ),
                               ),
                             ],
@@ -3118,7 +3187,7 @@ class _WideColumnsViewState extends State<_WideColumnsView> {
                                                       child: _CardTile(
                                                         title: card.title,
                                                         subtitle:
-                                                            _markdownPreviewLine(
+                                                            markdownPreviewLine(
                                                                 card.description ??
                                                                     ''),
                                                         labels: card.labels,
@@ -3600,39 +3669,7 @@ Color _bestTextColor(Color bg) {
   double lum(double c) =>
       c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
   final L = 0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b);
-  return L > 0.5 ? CupertinoColors.black : CupertinoColors.white;
-}
-
-// Perf: DateFormat-Konstruktion ist nicht billig — einmal cachen statt
-// pro Karten-Render neu bauen (Boards mit vielen Karten rendern spürbar
-// flüssiger beim Scrollen).
-final DateFormat _dueFormat = DateFormat.MMMd().add_Hm();
-
-String _formatDue(DateTime due) => _dueFormat.format(due.toLocal());
-
-String _markdownPreviewLine(String src) {
-  if (src.isEmpty) return src;
-  var s = src.trim();
-  // Convert task list items
-  s = s.replaceAllMapped(RegExp(r"^\s*- \[( |x|X)\]\s*", multiLine: true),
-      (m) => m[1]!.trim().toLowerCase() == 'x' ? '☑ ' : '☐ ');
-  // Remove code spans
-  s = s.replaceAllMapped(RegExp(r"`([^`]*)`"), (m) => m.group(1) ?? '');
-  // Strip emphasis/bold/strike
-  s = s.replaceAllMapped(RegExp(r"\*\*([^*]+)\*\*"), (m) => m.group(1) ?? '');
-  s = s.replaceAllMapped(RegExp(r"\*([^*]+)\*"), (m) => m.group(1) ?? '');
-  s = s.replaceAllMapped(RegExp(r"~~([^~]+)~~"), (m) => m.group(1) ?? '');
-  // Convert links [text](url) -> text
-  s = s.replaceAllMapped(
-      RegExp(r"\[([^\]]+)\]\(([^)]+)\)"), (m) => m.group(1) ?? '');
-  // Strip headings and blockquotes markers
-  s = s.replaceAll(RegExp(r"^\s*#+\s*", multiLine: true), '');
-  s = s.replaceAll(RegExp(r"^\s*>+\s*", multiLine: true), '');
-  // Replace bullets with middle dot
-  s = s.replaceAll(RegExp(r"^\s*[-*+]\s+", multiLine: true), '• ');
-  // Collapse whitespace/newlines into single line for tile
-  s = s.replaceAll(RegExp(r"\s+"), ' ').trim();
-  return s;
+  return L > 0.179 ? CupertinoColors.black : CupertinoColors.white;
 }
 
 /// NC 2.0: kompakte Pager-Pill (‹ n/m ›) — fixes Overlay oben rechts.

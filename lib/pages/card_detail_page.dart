@@ -1,8 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:provider/provider.dart';
-import 'package:flutter/material.dart'
-    show showDatePicker, showTimePicker, TimeOfDay;
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
@@ -30,6 +28,7 @@ import '../theme/design_tokens.dart';
 import '../services/quicklook_service.dart';
 import '../l10n/app_localizations.dart';
 import '../widgets/glass_back_button.dart';
+import '../widgets/nav_icon_button.dart';
 // import 'labels_manage_page.dart';
 
 class CardDetailPage extends StatefulWidget {
@@ -52,6 +51,13 @@ class CardDetailPage extends StatefulWidget {
 }
 
 class _CardDetailPageState extends State<CardDetailPage> {
+  // Netzantworten können eintreffen, wenn die Seite schon geschlossen ist.
+  // Ohne diese Schranke gab das Fehler bei schnellem Zurück.
+  @override
+  void setState(VoidCallback fn) {
+    if (mounted) super.setState(fn);
+  }
+
   CardItem? _card;
   List<Label> _allLabels = const [];
   List<deck.Column> _columns = const [];
@@ -61,7 +67,7 @@ class _CardDetailPageState extends State<CardDetailPage> {
   final _titleCtrl = TextEditingController();
   final FocusNode _titleFocus = FocusNode();
   final _descCtrl = TextEditingController();
-  Timer? _descDebounce;
+  Timer? _saveDebounce;
   final FocusNode _descFocus = FocusNode();
   DateTime? _due;
   int? _currentStackId;
@@ -84,8 +90,20 @@ class _CardDetailPageState extends State<CardDetailPage> {
   bool _attachmentsLoading = true;
   List<Map<String, dynamic>> _attachments = const [];
   // Dirty flags to avoid overwriting local edits by background fetches
-  bool _titleDirty = false;
-  bool _descDirty = false;
+  // Letzter bekannter Server-Stand der Textfelder. Alles, was davon
+  // abweicht, hat der User getippt — nur das wird gespeichert.
+  String _savedTitle = '';
+  String _savedDesc = '';
+  String get _titleText => _titleCtrl.text.replaceAll('\n', ' ').trim();
+  bool get _titleDirty => _titleText != _savedTitle.trim();
+  bool get _descDirty => _descCtrl.text != _savedDesc;
+  // Speichervorgänge laufen nacheinander, damit sie sich nicht gegenseitig
+  // mit einem alten Stand überschreiben.
+  Future<void> _saveChain = Future<void>.value();
+  int _savesRunning = 0;
+  Map<String, dynamic>? _failedPatch;
+  late final AppState _app;
+  BuildContext? _rootContext;
   bool _dueDirty = false;
   bool _labelsDirty = false;
   bool _assigneesDirty = false;
@@ -688,6 +706,7 @@ class _CardDetailPageState extends State<CardDetailPage> {
   @override
   void initState() {
     super.initState();
+    _app = context.read<AppState>();
     _load();
     _loadComments();
     _loadAttachments();
@@ -698,23 +717,51 @@ class _CardDetailPageState extends State<CardDetailPage> {
       });
     }
     _titleCtrl.addListener(() {
-      // Mark as dirty while editing title (committed on submit)
-      _titleDirty = true;
       if (mounted) setState(() {});
+      _scheduleTextSave();
     });
-    _descCtrl.addListener(() {
-      _descDebounce?.cancel();
-      _descDirty = true;
-      _descDebounce = Timer(const Duration(milliseconds: 800), () {
-        if (!mounted) return;
-        _savePatch({'description': _descCtrl.text}, optimistic: true);
-      });
+    _descCtrl.addListener(_scheduleTextSave);
+    _titleFocus.addListener(() {
+      if (_titleFocus.hasFocus) return;
+      // Leerer Titel ist nicht erlaubt → letzten Stand zurückholen.
+      if (_titleText.isEmpty && _savedTitle.isNotEmpty) {
+        _titleCtrl.text = _savedTitle;
+      }
+      _saveTextNow();
     });
     _descFocus.addListener(() {
-      if (!_descFocus.hasFocus) {
-        _savePatch({'description': _descCtrl.text}, optimistic: true);
-      }
+      if (!_descFocus.hasFocus) _saveTextNow();
     });
+  }
+
+  /// Übernimmt einen Server-Stand in die Textfelder, ohne dass das als
+  /// Eingabe zählt.
+  void _adoptTexts({String? title, String? description}) {
+    if (title != null) {
+      _savedTitle = title;
+      _titleCtrl.text = title;
+    }
+    if (description != null) {
+      _savedDesc = description;
+      _descCtrl.text = description;
+    }
+  }
+
+  void _scheduleTextSave() {
+    _saveDebounce?.cancel();
+    if (!_titleDirty && !_descDirty) return;
+    _saveDebounce = Timer(const Duration(milliseconds: 800), _saveTextNow);
+  }
+
+  Map<String, dynamic> _pendingTextPatch() => {
+        if (_titleDirty && _titleText.isNotEmpty) 'title': _titleText,
+        if (_descDirty) 'description': _descCtrl.text,
+      };
+
+  Future<void> _saveTextNow() async {
+    _saveDebounce?.cancel();
+    final patch = _pendingTextPatch();
+    if (patch.isNotEmpty) await _savePatch(patch);
   }
 
   Future<void> _loadComments() async {
@@ -1015,10 +1062,8 @@ class _CardDetailPageState extends State<CardDetailPage> {
     final baseUrl = app.baseUrl;
     final user = app.username;
     final pass = await app.storage.read(key: 'password');
-    if (contextBoardId == null ||
-        baseUrl == null ||
-        user == null ||
-        pass == null) {
+    if (!mounted) return;
+    if (contextBoardId == null) {
       setState(() {
         _loading = false;
         _initialFetchDone = true;
@@ -1038,9 +1083,18 @@ class _CardDetailPageState extends State<CardDetailPage> {
         _currentStackId = cols.firstWhere((c) => c.cards.contains(found)).id;
       }
       if (_card != null) {
-        _titleCtrl.text = _card!.title;
-        _descCtrl.text = _card!.description ?? '';
+        _adoptTexts(
+            title: _card!.title, description: _card!.description ?? '');
         _due = _card!.due;
+      }
+      // Lokaler Modus oder abgemeldet: Es gibt nur den lokalen Stand.
+      if (app.localMode || baseUrl == null || user == null || pass == null) {
+        setState(() {
+          _loading = false;
+          _initialFetchDone = true;
+          _assigneesLoading = false;
+        });
+        return;
       }
       // If we have cached data, show immediately; otherwise keep spinner until fetch completes
       if (mounted)
@@ -1063,32 +1117,19 @@ class _CardDetailPageState extends State<CardDetailPage> {
                     (cardJson['stackId'] ?? cardJson['stack']?['id']) as int? ??
                         _currentStackId;
                 // Merge fetched with respect to dirty flags
-                final next = CardItem(
-                  id: fetched.id,
-                  title: _titleDirty
-                      ? (_card?.title ?? fetched.title)
-                      : fetched.title,
-                  description: _descDirty
-                      ? (_card?.description ?? fetched.description)
-                      : fetched.description,
-                  due: _dueDirty ? (_card?.due ?? fetched.due) : fetched.due,
-                  done: fetched.done,
-                  archived: fetched.archived,
-                  labels: _labelsDirty
-                      ? (_card?.labels ?? fetched.labels)
-                      : fetched.labels,
-                  assignees: _assigneesDirty
-                      ? (_card?.assignees ?? fetched.assignees)
-                      : fetched.assignees,
-                  order: fetched.order,
+                final titleDirty = _titleDirty;
+                final descDirty = _descDirty;
+                _card = fetched.copyWith(
+                  due: _dueDirty ? _due : null,
+                  clearDue: _dueDirty && _due == null,
+                  labels: _labelsDirty ? _card?.labels : null,
+                  assignees: _assigneesDirty ? _card?.assignees : null,
                 );
-                _card = next;
-                if (!_titleDirty) _titleCtrl.text = next.title;
-                final fetchedDesc = next.description ?? '';
-                if (!_descDirty) {
-                  _descCtrl.text = fetchedDesc;
-                }
-                if (!_dueDirty) _due = next.due;
+                _adoptTexts(
+                  title: titleDirty ? null : fetched.title,
+                  description: descDirty ? null : (fetched.description ?? ''),
+                );
+                if (!_dueDirty) _due = fetched.due;
               });
             }
           } catch (_) {
@@ -1115,7 +1156,7 @@ class _CardDetailPageState extends State<CardDetailPage> {
       unawaited(() async {
         try {
           final detail = await app.api
-              .fetchBoardDetail(baseUrl!, user!, pass!, contextBoardId);
+              .fetchBoardDetail(baseUrl, user, pass, contextBoardId);
           if (detail != null && mounted) {
             final lbls =
                 (detail['labels'] as List?)?.whereType<Map>().toList() ??
@@ -1150,178 +1191,176 @@ class _CardDetailPageState extends State<CardDetailPage> {
     }
   }
 
-  // Schutz vor Doppel-Conflict-Dialog bei mehreren parallelen Save-Calls
-  // (z. B. Description-Debounce + Title-OnSubmitted gleichzeitig).
-  bool _conflictDialogOpen = false;
+  void _update(VoidCallback fn) {
+    if (mounted) {
+      setState(fn);
+    } else {
+      fn();
+    }
+  }
 
-  Future<void> _savePatch(Map<String, dynamic> patch,
-      {int? useStackId,
-      bool optimistic = false,
-      bool bypassConflictCheck = false}) async {
-    if (!mounted) return;
-    final app = context.read<AppState>();
-    // Prefer the boardId of the card when provided, else fall back to active board
-    final boardId = widget.boardId ?? app.activeBoard?.id;
+  /// Reiht eine Änderung zum Speichern ein. Liefert `true`, wenn der Server
+  /// sie angenommen hat. `patch` enthält nur die geänderten Felder.
+  Future<bool> _savePatch(Map<String, dynamic> patch, {int? useStackId}) {
     final stackId = useStackId ?? _currentStackId ?? widget.stackId;
-    if (boardId == null || stackId == null) return;
-    // Always include key fields to avoid PUT clearing other properties
-    final currentTitle =
-        _titleCtrl.text.isNotEmpty ? _titleCtrl.text : (_card?.title ?? '');
-    final currentDescText = _descCtrl.text;
-    final includeDesc = !patch.containsKey('description');
-    final includeDue = !patch.containsKey('duedate');
-    final currentDueIso = _due?.toUtc().toIso8601String();
-    final merged = <String, dynamic>{
-      'title': currentTitle,
-      if (includeDesc) 'description': currentDescText,
-      if (includeDue && currentDueIso != null) 'duedate': currentDueIso,
-      ...patch,
-    };
-    setState(() {
-      _saving = true;
-    });
-    // Optimistic local update if requested
-    final clearDue = merged.containsKey('duedate') && merged['duedate'] == null;
-    if (optimistic) {
-      app.updateLocalCard(
-        boardId: boardId,
-        stackId: stackId,
-        cardId: widget.cardId,
-        title: merged.containsKey('title') ? (_titleCtrl.text) : null,
-        description:
-            merged.containsKey('description') ? (_descCtrl.text) : null,
-        due: merged.containsKey('duedate') ? _due : null,
-        clearDue: clearDue,
-      );
-    }
-    // Local Mode: keine Netz-Calls, nur lokale Aktualisierung
-    final baseUrl = app.baseUrl;
-    final user = app.username;
-    final pass = await app.storage.read(key: 'password');
-    if (app.localMode || baseUrl == null || user == null || pass == null) {
-      // Hard-commit lokale Änderungen und Dirty-Flags zurücksetzen
-      app.updateLocalCard(
-        boardId: boardId,
-        stackId: stackId,
-        cardId: widget.cardId,
-        title: merged.containsKey('title') ? (_titleCtrl.text) : null,
-        description:
-            merged.containsKey('description') ? (_descCtrl.text) : null,
-        due: merged.containsKey('duedate') ? _due : null,
-        clearDue: clearDue,
-      );
-      if (merged.containsKey('title')) _titleDirty = false;
-      if (merged.containsKey('description')) _descDirty = false;
-      if (merged.containsKey('duedate')) _dueDirty = false;
-      if (mounted)
-        setState(() {
-          _saving = false;
-        });
-      return;
-    }
-    // Issue #59 — Optimistic-Concurrency-Detection vor dem Save.
-    // Wir holen den aktuellen Server-Stand und vergleichen `lastModified`
-    // mit unserem Snapshot in `_card.lastModified`. Wenn der Server-Stand
-    // neuer ist, hat jemand zwischenzeitlich editiert — dann fragen wir
-    // den User, ob er die aktuelle Version laden oder überschreiben will.
-    if (!bypassConflictCheck && _card?.lastModified != null) {
+    final boardId = widget.boardId ?? _app.activeBoard?.id;
+    if (boardId == null || stackId == null) return Future.value(false);
+    _update(() => _savesRunning++);
+    final run = _saveChain.then((_) async {
+      var ok = false;
       try {
-        final freshJson = await app.api
-            .fetchCard(baseUrl, user, pass, boardId, stackId, widget.cardId);
-        if (!mounted) {
-          if (mounted) setState(() => _saving = false);
-          return;
+        ok = await _performSave(boardId, stackId, patch);
+      } catch (_) {}
+      _update(() => _savesRunning--);
+      return ok;
+    });
+    _saveChain = run.then((_) {});
+    return run;
+  }
+
+  void _applyLocally(int boardId, int stackId, Map<String, dynamic> patch) {
+    final due = patch['duedate'];
+    final done = patch['done'];
+    _app.updateLocalCard(
+      boardId: boardId,
+      stackId: stackId,
+      cardId: widget.cardId,
+      title: patch['title'] as String?,
+      description: patch['description'] as String?,
+      due: due is String ? DateTime.tryParse(due)?.toLocal() : null,
+      clearDue: patch.containsKey('duedate') && due == null,
+      done: done is DateTime ? done.toLocal() : null,
+      clearDone: patch.containsKey('done') && done == null,
+    );
+  }
+
+  void _markSaved(Map<String, dynamic> patch) {
+    if (patch.containsKey('title')) _savedTitle = patch['title'] as String;
+    if (patch.containsKey('description')) {
+      _savedDesc = patch['description'] as String;
+    }
+    if (patch.containsKey('duedate')) _dueDirty = false;
+  }
+
+  Future<bool> _performSave(
+      int boardId, int stackId, Map<String, dynamic> newPatch) async {
+    // Zuvor gescheiterte Änderungen mitnehmen; neuere Werte gewinnen.
+    final patch = <String, dynamic>{...?_failedPatch, ...newPatch};
+    _failedPatch = null;
+    // Sofort lokal anzeigen
+    _applyLocally(boardId, stackId, patch);
+
+    final baseUrl = _app.baseUrl;
+    final user = _app.username;
+    final pass = await _app.storage.read(key: 'password');
+    if (_app.localMode || baseUrl == null || user == null || pass == null) {
+      _markSaved(patch);
+      return true;
+    }
+
+    // Aktuellen Server-Stand holen. Er liefert die Werte für alle Felder,
+    // die wir NICHT geändert haben (ein PUT überschreibt immer die ganze
+    // Karte), und zeigt, ob jemand anderes denselben Text geändert hat.
+    Map<String, dynamic>? freshJson;
+    try {
+      freshJson = await _app.api
+          .fetchCard(baseUrl, user, pass, boardId, stackId, widget.cardId);
+    } catch (_) {
+      // Vorab-Abruf gescheitert → Speichern trotzdem versuchen.
+    }
+    final fresh = freshJson == null ? null : CardItem.fromJson(freshJson);
+    if (fresh != null) {
+      String norm(String? t) => (t ?? '').replaceAll('\r\n', '\n').trimRight();
+      bool clash(String key, String? server, String base) =>
+          patch.containsKey(key) &&
+          norm(server) != norm(base) &&
+          norm(server) != norm(patch[key] as String?);
+      if (clash('title', fresh.title, _savedTitle) ||
+          clash('description', fresh.description, _savedDesc)) {
+        final overwrite =
+            await _showConflictDialog(fresh.lastEditor, fresh.lastModified);
+        if (overwrite == false) {
+          _update(() {
+            _card = fresh;
+            _due = fresh.due;
+            _dueDirty = false;
+            if (mounted) {
+              _adoptTexts(
+                  title: fresh.title, description: fresh.description ?? '');
+            }
+          });
+          _app.updateLocalCard(
+            boardId: boardId,
+            stackId: stackId,
+            cardId: widget.cardId,
+            title: fresh.title,
+            description: fresh.description ?? '',
+            due: fresh.due,
+            clearDue: fresh.due == null,
+            done: fresh.done,
+            clearDone: fresh.done == null,
+          );
+          return true;
         }
-        if (freshJson != null) {
-          final fresh = CardItem.fromJson(freshJson);
-          final ourLm = _card!.lastModified ?? 0;
-          final serverLm = fresh.lastModified ?? 0;
-          // Toleranz von 1 s, falls Server-Zeit minimal abweicht
-          if (serverLm > ourLm + 1) {
-            // Konflikt erkannt — fragen.
-            final shouldOverwrite =
-                await _showConflictDialog(fresh.lastEditor, serverLm);
-            if (!mounted) {
-              setState(() => _saving = false);
-              return;
-            }
-            if (shouldOverwrite == false) {
-              // User wählt "Aktuelle laden" → User-Edits verwerfen,
-              // komplett vom Server übernehmen, Save abbrechen.
-              setState(() {
-                _card = fresh;
-                _titleCtrl.text = fresh.title;
-                _descCtrl.text = fresh.description ?? '';
-                _due = fresh.due;
-                _titleDirty = false;
-                _descDirty = false;
-                _dueDirty = false;
-                _saving = false;
-              });
-              return;
-            } else if (shouldOverwrite == true) {
-              // User wählt "Trotzdem überschreiben" → Save mit bypass.
-              // _card.lastModified hochziehen, sonst greift der Check
-              // beim nächsten Tick wieder.
-              _card = CardItem(
-                id: _card!.id,
-                title: _card!.title,
-                description: _card!.description,
-                due: _card!.due,
-                done: _card!.done,
-                archived: _card!.archived,
-                labels: _card!.labels,
-                assignees: _card!.assignees,
-                order: _card!.order,
-                lastModified: serverLm,
-                lastEditor: _card!.lastEditor,
-              );
-              // Fall through zu updateCardAndRefresh.
-            } else {
-              // Dialog abgebrochen (null) → Save abbrechen.
-              setState(() => _saving = false);
-              return;
-            }
-          } else {
-            // Server-Stand passt — bringe unseren Snapshot mit, falls
-            // wir bisher kein lastModified hatten.
-            if (_card!.lastModified == null && fresh.lastModified != null) {
-              _card = CardItem(
-                id: _card!.id,
-                title: _card!.title,
-                description: _card!.description,
-                due: _card!.due,
-                done: _card!.done,
-                archived: _card!.archived,
-                labels: _card!.labels,
-                assignees: _card!.assignees,
-                order: _card!.order,
-                lastModified: fresh.lastModified,
-                lastEditor: fresh.lastEditor,
-              );
-            }
-          }
-        }
-      } catch (_) {
-        // Wenn die Vor-Prüfung fehlschlägt (Netzwerk etc.), den Save
-        // trotzdem versuchen — wie bisheriges Verhalten.
       }
     }
-    try {
-      await app.updateCardAndRefresh(
-          boardId: boardId,
-          stackId: stackId,
-          cardId: widget.cardId,
-          patch: merged);
-      if (merged.containsKey('title')) _titleDirty = false;
-      if (merged.containsKey('description')) _descDirty = false;
-      if (merged.containsKey('duedate')) _dueDirty = false;
-    } finally {
-      if (mounted)
+
+    final due = fresh != null ? fresh.due : _due;
+    final owner = _ownerId(freshJson?['owner']);
+    final body = <String, dynamic>{
+      'title': fresh?.title ?? _savedTitle,
+      'description': fresh != null ? (fresh.description ?? '') : _savedDesc,
+      if (due != null) 'duedate': due.toUtc().toIso8601String(),
+      if (freshJson != null && freshJson.containsKey('done'))
+        'done': fresh!.done?.toUtc().toIso8601String(),
+      // Beim Verschieben kommt die Karte ans Ende der neuen Liste.
+      if (fresh?.order != null && !patch.containsKey('stackId'))
+        'order': fresh!.order,
+      if (owner != null) 'owner': owner,
+      ...patch,
+    };
+    final ok = await _app.updateCardAndRefresh(
+        boardId: boardId,
+        stackId: stackId,
+        cardId: widget.cardId,
+        patch: body);
+    if (ok) {
+      _markSaved(patch);
+      // Was andere inzwischen geändert haben, gleich mit anzeigen. Felder, an
+      // denen gerade getippt wird, bleiben unberührt.
+      if (fresh != null && mounted) {
         setState(() {
-          _saving = false;
+          if (!patch.containsKey('title') && !_titleDirty) {
+            _adoptTexts(title: fresh.title);
+          }
+          if (!patch.containsKey('description') && !_descDirty) {
+            _adoptTexts(description: fresh.description ?? '');
+          }
+          if (!patch.containsKey('duedate') && !_dueDirty) _due = fresh.due;
+          if (!patch.containsKey('done')) {
+            _card = _card?.copyWith(
+                done: fresh.done, clearDone: fresh.done == null);
+          }
         });
+      }
+    } else {
+      // Verschieben wird vom Aufrufer zurückgenommen, alles andere bleibt
+      // stehen und kann erneut gesendet werden.
+      final retry = {...patch}..remove('stackId');
+      if (retry.isNotEmpty) _failedPatch = retry;
     }
+    return ok;
+  }
+
+  static String? _ownerId(dynamic raw) {
+    final v = raw is Map ? (raw['uid'] ?? raw['primaryKey']) : raw;
+    final id = v?.toString() ?? '';
+    return id.isEmpty ? null : id;
+  }
+
+  Future<void> _retrySave() async {
+    final patch = _failedPatch;
+    if (patch != null) await _savePatch({...patch, ..._pendingTextPatch()});
   }
 
   /// Zeigt den Konflikt-Dialog: jemand hat die Karte zwischenzeitlich
@@ -1330,49 +1369,48 @@ class _CardDetailPageState extends State<CardDetailPage> {
   /// * `false` → Aktuelle Version vom Server laden
   /// * `null`  → Dialog wurde abgebrochen (Tap außerhalb / Back)
   Future<bool?> _showConflictDialog(String? editor, int? serverLm) async {
-    if (_conflictDialogOpen) return null;
-    _conflictDialogOpen = true;
-    try {
-      final whenStr = serverLm != null
-          ? DateTime.fromMillisecondsSinceEpoch(serverLm * 1000)
-              .toLocal()
-              .toString()
-              .substring(0, 16)
-          : '—';
-      final whoStr = (editor != null && editor.isNotEmpty) ? editor : '?';
-      // Hinweis: Strings sind hier hart auf Deutsch — entsprechende
-      // l10n-Keys können später nachgepflegt werden, ohne den Flow
-      // zu ändern.
-      return await showCupertinoDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: const Text('Karte wurde geändert'),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              '$whoStr hat diese Karte um $whenStr geändert. '
-              'Trotzdem mit deinen Änderungen überschreiben oder die '
-              'aktuelle Version laden?',
-            ),
-          ),
-          actions: [
-            CupertinoDialogAction(
-              isDefaultAction: true,
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Aktuelle laden'),
-            ),
-            CupertinoDialogAction(
-              isDestructiveAction: true,
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Trotzdem überschreiben'),
-            ),
-          ],
+    // Die Seite kann beim Speichern schon verlassen sein — dann über den
+    // Haupt-Navigator fragen, statt eine der beiden Fassungen zu verlieren.
+    final ctx = mounted ? context : _rootContext;
+    if (ctx == null || !ctx.mounted) return true;
+    final l10n = L10n.of(ctx);
+    final when = serverLm != null
+        ? _formatDateTime(
+            ctx, DateTime.fromMillisecondsSinceEpoch(serverLm * 1000))
+        : '—';
+    final who = (editor != null && editor.isNotEmpty) ? editor : '?';
+    return showCupertinoDialog<bool>(
+      context: ctx,
+      barrierDismissible: false,
+      builder: (dialogCtx) => CupertinoAlertDialog(
+        title: Text(l10n.conflictTitle),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(l10n.conflictMessage(who, when)),
         ),
-      );
-    } finally {
-      _conflictDialogOpen = false;
-    }
+        actions: [
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(l10n.conflictLoadLatest),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: Text(l10n.conflictOverwrite),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _formatDateTime(BuildContext context, DateTime d) {
+    final locale = Localizations.localeOf(context).toString();
+    final local = d.toLocal();
+    final sameYear = local.year == DateTime.now().year;
+    return (sameYear ? DateFormat.MMMEd(locale) : DateFormat.yMMMEd(locale))
+        .add_Hm()
+        .format(local);
   }
 
   Color _panelColor(BuildContext context, AppState app) {
@@ -1382,21 +1420,10 @@ class _CardDetailPageState extends State<CardDetailPage> {
 
   Future<void> _toggleDone(bool done) async {
     final doneAt = done ? DateTime.now().toUtc() : null;
-    if (_card != null) {
-      _card = CardItem(
-        id: _card!.id,
-        title: _card!.title,
-        description: _card!.description,
-        due: _card!.due,
-        done: doneAt,
-        archived: _card!.archived,
-        labels: _card!.labels,
-        assignees: _card!.assignees,
-        order: _card!.order,
-      );
-    }
-    if (mounted) setState(() {});
-    await _savePatch({'done': doneAt}, optimistic: true);
+    setState(() {
+      _card = _card?.copyWith(done: doneAt, clearDone: doneAt == null);
+    });
+    await _savePatch({'done': doneAt});
   }
 
   Future<void> _clearDueDate() async {
@@ -1404,11 +1431,13 @@ class _CardDetailPageState extends State<CardDetailPage> {
       _due = null;
       _dueDirty = true;
     });
-    await _savePatch({'duedate': null}, optimistic: true);
+    await _savePatch({'duedate': null});
   }
 
-  Future<void> _saveDescriptionNow() async {
-    await _savePatch({'description': _descCtrl.text}, optimistic: true);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _rootContext = Navigator.of(context, rootNavigator: true).context;
   }
 
   @override
@@ -1425,12 +1454,11 @@ class _CardDetailPageState extends State<CardDetailPage> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CupertinoButton(
-              padding: EdgeInsets.zero,
+            NavIconButton(
+              icon: CupertinoIcons.share,
+              label: L10n.of(context).share,
               onPressed: _showShare,
-              child: const Icon(CupertinoIcons.share),
             ),
-            if (_saving) const CupertinoActivityIndicator(),
           ],
         ),
       ),
@@ -1465,1153 +1493,603 @@ class _CardDetailPageState extends State<CardDetailPage> {
                         ],
                       );
                       const panelPadding = EdgeInsets.all(16);
+                      final left = [
+                        _titleField(context),
+                        const SizedBox(height: 12),
+                      ];
+                      final sections = [
+                        const SizedBox(height: 24),
+                        ..._attachmentsSection(context),
+                        const SizedBox(height: 24),
+                        ..._commentsSection(context),
+                      ];
+                      // Bottom-Space, damit die schwebende Glass-Tab-Bar
+                      // die untersten Elemente nicht überdeckt.
+                      const pagePadding = EdgeInsets.fromLTRB(
+                          16, 16, 16, 16 + DT.tabBarReserve);
+                      Widget panel(List<Widget> children) => Container(
+                            decoration: panelDecoration,
+                            padding: panelPadding,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: children,
+                            ),
+                          );
                       if (!isWide) {
                         return ListView(
-                          // Zusätzlicher Bottom-Space, damit das Kommentar-
-                          // Eingabefeld + „Senden"-Button nicht von der
-                          // schwebenden Glass-Tab-Bar verdeckt werden.
-                          padding: EdgeInsets.fromLTRB(
-                              16, 16, 16, 16 + DT.tabBarReserve),
+                          padding: pagePadding,
                           children: [
-                            Container(
-                              decoration: panelDecoration,
-                              padding: panelPadding,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  // NC 2.0: Titel als randlose Überschrift
-                                  // statt Formularfeld — bleibt editierbar.
-                                  CupertinoTextField(
-                                    controller: _titleCtrl,
-                                    focusNode: _titleFocus,
-                                    autofocus: widget.startEditing,
-                                    placeholder: L10n.of(context).title,
-                                    maxLines: null,
-                                    style: const TextStyle(
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: -0.4,
-                                        height: 1.2),
-                                    decoration: null,
-                                    padding: EdgeInsets.zero,
-                                    onSubmitted: (v) => _savePatch({'title': v},
-                                        optimistic: true),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  _StatusRow(
-                                    label: L10n.of(context).status,
-                                    isDone: _isDoneCard,
-                                    onChanged: (v) => _toggleDone(v),
-                                    markDoneLabel: L10n.of(context).markDone,
-                                    markUndoneLabel:
-                                        L10n.of(context).markUndone,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _SectionHeader(
-                                    title: L10n.of(context).descriptionLabel,
-                                    trailing:
-                                        _SavingIndicator(visible: _saving),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  MarkdownEditor(
-                                    controller: _descCtrl,
-                                    focusNode: _descFocus,
-                                    initialPreview: !widget.startEditing,
-                                    placeholder:
-                                        L10n.of(context).descriptionPlaceholder,
-                                    onSubmitted: (v) => _savePatch(
-                                        {'description': v},
-                                        optimistic: true),
-                                    onSave: _saveDescriptionNow,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _FieldRow(
-                                    label: L10n.of(context).dueDate,
-                                    value: _due == null
-                                        ? '—'
-                                        : _due!
-                                            .toLocal()
-                                            .toString()
-                                            .substring(0, 16),
-                                    onTap: () => _pickDueDate(context),
-                                    trailing: _due == null
-                                        ? null
-                                        : CupertinoButton(
-                                            padding: EdgeInsets.zero,
-                                            onPressed: _clearDueDate,
-                                            child: Semantics(
-                                              label:
-                                                  L10n.of(context).removeDate,
-                                              child: const Icon(
-                                                  CupertinoIcons.clear_circled,
-                                                  size: 20),
-                                            ),
-                                          ),
-                                  ),
-                                  _FieldRow(
-                                    label: L10n.of(context).column,
-                                    value: _columns
-                                        .firstWhere(
-                                            (c) => c.id == _currentStackId,
-                                            orElse: () => deck.Column(
-                                                id: -1,
-                                                title: '—',
-                                                cards: const []))
-                                        .title,
-                                    onTap: () => _pickStack(context),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                          child: Text(
-                                              L10n.of(context).labelsCaption,
-                                              style: const TextStyle(
-                                                  fontWeight:
-                                                      FontWeight.w600))),
-                                      CupertinoButton(
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () => _editLabels(context),
-                                        child: const Icon(
-                                            CupertinoIcons.pencil_circle_fill,
-                                            size: 22),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: (_card?.labels ?? const <Label>[])
-                                        .map<Widget>((l) => _LabelPill(
-                                            label: l,
-                                            onRemove: () =>
-                                                _toggleLabel(l, remove: true)))
-                                        .toList(),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Container(
-                                      height: 1,
-                                      color: CupertinoColors.separator),
-                                  const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                          child: Text(L10n.of(context).assigned,
-                                              style: const TextStyle(
-                                                  fontWeight:
-                                                      FontWeight.w600))),
-                                      CupertinoButton(
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () => _assignUser(context),
-                                        child: const Icon(
-                                            CupertinoIcons.pencil_circle_fill,
-                                            size: 22),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  _assigneesLoading
-                                      ? const CupertinoActivityIndicator()
-                                      : Wrap(
-                                          spacing: 6,
-                                          runSpacing: 6,
-                                          children: ((_card?.assignees ??
-                                                      const <UserRef>[])
-                                                  .where((u) =>
-                                                      !_assigneesHide.contains(
-                                                          u.id.toLowerCase()))
-                                                  .toList())
-                                              .map<Widget>((u) => _AssigneePill(
-                                                  user: u,
-                                                  onRemove: () =>
-                                                      _toggleAssignee(u,
-                                                          remove: true)))
-                                              .toList(),
-                                        ),
-                                  const SizedBox(height: 10),
-                                  Container(
-                                      height: 1,
-                                      color: CupertinoColors.separator),
-                                  const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                          child: Text(
-                                              L10n.of(context).attachments,
-                                              style: const TextStyle(
-                                                  fontWeight:
-                                                      FontWeight.w600))),
-                                      CupertinoButton(
-                                        padding: EdgeInsets.zero,
-                                        onPressed: _uploadingAttachment
-                                            ? null
-                                            : () async =>
-                                                _handleAttachmentUpload(),
-                                        child: _uploadingAttachment
-                                            ? const CupertinoActivityIndicator()
-                                            : const Icon(
-                                                CupertinoIcons.plus_circle,
-                                                size: 20),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  if (_attachmentsLoading)
-                                    const Center(
-                                        child: CupertinoActivityIndicator())
-                                  else if (_attachments.isEmpty)
-                                    Text(L10n.of(context).noAttachments,
-                                        style: const TextStyle(
-                                            color: CupertinoColors.systemGrey))
-                                  else
-                                    Column(
-                                      children: _attachments.map((a) {
-                                        final ext = (a['extendedData'] as Map?)
-                                            ?.cast<String, dynamic>();
-                                        final info = (ext?['info'] as Map?)
-                                            ?.cast<String, dynamic>();
-                                        final filenameOnly =
-                                            (info?['filename'])?.toString();
-                                        final extensionOnly =
-                                            (info?['extension'])?.toString();
-                                        final basename =
-                                            (info?['basename'])?.toString();
-                                        String name = (a['title'] ??
-                                                a['fileName'] ??
-                                                a['data'] ??
-                                                L10n.of(context)
-                                                    .attachmentFallback)
-                                            .toString();
-                                        if (basename != null &&
-                                            basename.isNotEmpty) {
-                                          name = basename;
-                                        } else if (filenameOnly != null &&
-                                            filenameOnly.isNotEmpty) {
-                                          name = extensionOnly != null &&
-                                                  extensionOnly.isNotEmpty
-                                              ? '$filenameOnly.$extensionOnly'
-                                              : filenameOnly;
-                                        }
-                                        // Robust: ID aus mehreren Feldern und auch Strings akzeptieren
-                                        int? id;
-                                        final rawId = a['id'] ??
-                                            a['attachmentId'] ??
-                                            a['attachment_id'];
-                                        if (rawId is num) {
-                                          id = rawId.toInt();
-                                        } else if (rawId is String) {
-                                          id = int.tryParse(rawId);
-                                        }
-                                        final size = ((ext?['filesize'] ??
-                                                a['size']) as num?)
-                                            ?.toInt();
-                                        return Row(
-                                          children: [
-                                            Expanded(
-                                              child: CupertinoButton(
-                                                padding: EdgeInsets.zero,
-                                                onPressed: () async {
-                                                  final app =
-                                                      context.read<AppState>();
-                                                  final base = app.baseUrl;
-                                                  final user = app.username;
-                                                  final pass = await app.storage
-                                                      .read(key: 'password');
-                                                  if (base == null ||
-                                                      user == null ||
-                                                      pass == null) return;
-
-                                                  // Try to open web links directly (absolute or server-relative)
-                                                  final dataStr =
-                                                      (a['data'] ?? '')
-                                                          .toString();
-                                                  if (!_isFileAttachment(a) && (dataStr.startsWith(
-                                                          'http://') ||
-                                                      dataStr.startsWith(
-                                                          'https://') ||
-                                                      dataStr.startsWith('/'))) {
-                                                    try {
-                                                      final String b =
-                                                          (base ?? '').trim();
-                                                      final Uri uri = dataStr
-                                                              .startsWith('/')
-                                                          ? ((b.isEmpty ||
-                                                                  b == '/')
-                                                              ? Uri.parse(
-                                                                  dataStr)
-                                                              : Uri.parse(
-                                                                  b + dataStr))
-                                                          : Uri.parse(dataStr);
-                                                      await launchUrl(uri,
-                                                          mode: LaunchMode
-                                                              .externalApplication);
-                                                    } catch (_) {}
-                                                    return;
-                                                  }
-
-                                                  // Prefer WebDAV path when present
-                                                  final ext = (a['extendedData']
-                                                          as Map?)
-                                                      ?.cast<String, dynamic>();
-                                                  final info = (ext?['info']
-                                                          as Map?)
-                                                      ?.cast<String, dynamic>();
-                                                  String? remotePath = (ext?[
-                                                              'path'] ??
-                                                          info?['path'] ??
-                                                          info?[
-                                                              'pathRelative'] ??
-                                                          a['relativePath'] ??
-                                                          a['path'] ??
-                                                          a['data'])
-                                                      ?.toString();
-                                                  if (remotePath != null &&
-                                                      remotePath.isNotEmpty &&
-                                                      !remotePath
-                                                          .startsWith('/')) {
-                                                    remotePath = '/$remotePath';
-                                                  }
-                                                  if (remotePath != null) {
-                                                    // normalize accidental double slashes except the initial one
-                                                    remotePath =
-                                                        remotePath.replaceAll(
-                                                            RegExp(r'/{2,}'),
-                                                            '/');
-                                                  }
-
-                                                  final res =
-                                                      await _downloadAttachmentWithOverlay(
-                                                          base: base,
-                                                          user: user,
-                                                          pass: pass,
-                                                          remotePath:
-                                                              remotePath,
-                                                          attachmentId: id,
- attachmentType: _attachmentType(a));
-                                                  if (res == null) return;
-                                                  final mime = res
-                                                      .headers['content-type'];
-                                                  final bytes = res.bodyBytes;
-                                                  final isImage = (mime ?? '')
-                                                      .startsWith('image/');
-                                                  final isAudio = (mime ?? '')
-                                                          .startsWith(
-                                                              'audio/') ||
-                                                      name
-                                                          .toLowerCase()
-                                                          .endsWith('.mp3') ||
-                                                      name
-                                                          .toLowerCase()
-                                                          .endsWith('.m4a') ||
-                                                      name
-                                                          .toLowerCase()
-                                                          .endsWith('.wav');
-                                                  if (isImage) {
-                                                    if (!mounted) return;
-                                                    Navigator.of(context).push(
-                                                        CupertinoPageRoute(
-                                                            builder: (_) =>
-                                                                AttachmentPreviewPage(
-                                                                    name: name,
-                                                                    bytes:
-                                                                        bytes,
-                                                                    mime:
-                                                                        mime)));
-                                                  } else {
-                                                    // Issue #78: siehe
-                                                    // _openOrShareLocalFile
-                                                    final tempDir =
-                                                        (await getTemporaryDirectory())
-                                                            .path;
-                                                    final path =
-                                                        '$tempDir/$name';
-                                                    final file = File(path);
-                                                    await file
-                                                        .writeAsBytes(bytes);
-                                                    await _openOrShareLocalFile(
-                                                        path, name,
-                                                        isAudio: isAudio);
-                                                  }
-                                                },
-                                                child: Align(
-                                                  alignment:
-                                                      Alignment.centerLeft,
-                                                  child: Row(
-                                                    children: [
-                                                      const Icon(CupertinoIcons
-                                                          .paperclip),
-                                                      const SizedBox(width: 8),
-                                                      Expanded(
-                                                          child: Text(size ==
-                                                                  null
-                                                              ? name
-                                                              : '$name (${(size / 1024).toStringAsFixed(1)} KB)')),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                            if (id != null)
-                                              CupertinoButton(
-                                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                                                // 2.6: ⋯-Menü statt sofort löschendem Mülleimer
-                                                onPressed: () => _showAttachmentActions(a, name),
-                                                child: const Icon(CupertinoIcons.ellipsis_circle,
-                                                    size: 20),
-                                              ),
-                                          ],
-                                        );
-                                      }).toList(),
-                                    ),
-                                  const SizedBox(height: 8),
-                                  Container(
-                                      height: 1,
-                                      color: CupertinoColors.separator),
-                                  const SizedBox(height: 16),
-                                  Text(L10n.of(context).comments,
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.w600)),
-                                  const SizedBox(height: 8),
-                                  if (_commentsLoading)
-                                    const Center(
-                                        child: CupertinoActivityIndicator())
-                                  else if (_comments.isEmpty)
-                                    Text(L10n.of(context).noComments,
-                                        style: const TextStyle(
-                                            color: CupertinoColors.systemGrey))
-                                  else
-                                    Column(
-                                      children: _comments
-                                          .map((c) => _CommentTileInline(
-                                                comment: c,
-                                                isMine: (context
-                                                            .read<AppState>()
-                                                            .username ??
-                                                        '') ==
-                                                    c.actorId,
-                                                onReply: (id) => setState(
-                                                    () => _replyTo = id),
-                                                onDelete: (id) async {
-                                                  final app =
-                                                      context.read<AppState>();
-                                                  final base = app.baseUrl;
-                                                  final user = app.username;
-                                                  final pass = await app.storage
-                                                      .read(key: 'password');
-                                                  if (base == null ||
-                                                      user == null ||
-                                                      pass == null) return;
-                                                  final ok = await app.api
-                                                      .deleteComment(
-                                                          base,
-                                                          user,
-                                                          pass,
-                                                          widget.cardId,
-                                                          id);
-                                                  if (ok) {
-                                                    setState(() {
-                                                      _comments = _comments
-                                                          .where(
-                                                              (x) => x.id != id)
-                                                          .toList();
-                                                    });
-                                                    context
-                                                        .read<AppState>()
-                                                        .setCardCommentsCount(
-                                                            widget.cardId,
-                                                            _comments.length);
-                                                  }
-                                                },
-                                              ))
-                                          .toList(),
-                                    ),
-                                  const SizedBox(height: 8),
-                                  _buildMentionSuggestions(context),
-                                  Row(
-                                    children: [
-                                      if (_replyTo != null) ...[
-                                        GestureDetector(
-                                          onTap: () =>
-                                              setState(() => _replyTo = null),
-                                          child: const Icon(
-                                              CupertinoIcons.xmark_circle_fill,
-                                              size: 18,
-                                              color:
-                                                  CupertinoColors.systemGrey),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Text(L10n.of(context).reply,
-                                            style: const TextStyle(
-                                                color: CupertinoColors
-                                                    .systemGrey)),
-                                        const SizedBox(width: 8),
-                                      ],
-                                      Expanded(
-                                        child: CupertinoTextField(
-                                          controller: _commentCtrl,
-                                          placeholder:
-                                              L10n.of(context).writeComment,
-                                          maxLines: 3,
-                                          minLines: 1,
-                                          // NC 2.0: Pill-Eingabefeld
-                                          padding: const EdgeInsets
-                                              .symmetric(
-                                              horizontal: 14, vertical: 9),
-                                          decoration: BoxDecoration(
-                                            color: CupertinoColors
-                                                .systemGrey
-                                                .withOpacity(0.12),
-                                            borderRadius:
-                                                BorderRadius.circular(
-                                                    DT.radiusXl),
-                                          ),
-                                          onSubmitted: (_) => _sendComment(),
-                                          onChanged: (_) => _onCommentChanged(),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      CupertinoButton.filled(
-                                        padding: const EdgeInsets.all(10),
-                                        borderRadius: BorderRadius.circular(
-                                            DT.radiusFull),
-                                        onPressed: _sendingComment
-                                            ? null
-                                            : _sendComment,
-                                        child: _sendingComment
-                                            ? const CupertinoActivityIndicator()
-                                            : const Icon(
-                                                CupertinoIcons
-                                                    .paperplane_fill,
-                                                size: 20),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
+                            panel([
+                              ...left,
+                              ..._propertyRows(context),
+                              const SizedBox(height: 20),
+                              _descriptionSection(context),
+                              ...sections,
+                            ]),
                           ],
                         );
                       }
-                      // Wide layout: left = description; right = all other fields stacked
-                      return Padding(
-                        // Bottom-Space, damit die schwebende Glass-Tab-Bar
-                        // die untersten Elemente (Kommentar-Eingabe rechts,
-                        // Description-Editor links) nicht überdeckt.
-                        padding: EdgeInsets.fromLTRB(
-                            16, 16, 16, 16 + DT.tabBarReserve),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Left: Title + Status + Description
-                            Expanded(
-                              flex: 2,
-                              child: Container(
-                                decoration: panelDecoration,
-                                padding: panelPadding,
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    // NC 2.0: randlose Titel-Überschrift
-                                    CupertinoTextField(
-                                      controller: _titleCtrl,
-                                      focusNode: _titleFocus,
-                                      autofocus: widget.startEditing,
-                                      placeholder: L10n.of(context).title,
-                                      maxLines: null,
-                                      style: const TextStyle(
-                                          fontSize: 22,
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: -0.4,
-                                          height: 1.2),
-                                      decoration: null,
-                                      padding: EdgeInsets.zero,
-                                      onSubmitted: (v) => _savePatch(
-                                          {'title': v},
-                                          optimistic: true),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    _StatusRow(
-                                      label: L10n.of(context).status,
-                                      isDone: _isDoneCard,
-                                      onChanged: (v) => _toggleDone(v),
-                                      markDoneLabel: L10n.of(context).markDone,
-                                      markUndoneLabel:
-                                          L10n.of(context).markUndone,
-                                    ),
-                                    const SizedBox(height: 12),
-                                    _SectionHeader(
-                                      title: L10n.of(context).descriptionLabel,
-                                      trailing:
-                                          _SavingIndicator(visible: _saving),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Expanded(
-                                      child: CupertinoScrollbar(
-                                        child: SingleChildScrollView(
-                                          primary: false,
-                                          child: MarkdownEditor(
-                                            controller: _descCtrl,
-                                            focusNode: _descFocus,
-                                            initialPreview:
-                                                !widget.startEditing,
-                                            placeholder: L10n.of(context)
-                                                .descriptionPlaceholder,
-                                            onSubmitted: (v) => _savePatch(
-                                                {'description': v},
-                                                optimistic: true),
-                                            onSave: _saveDescriptionNow,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                      // iPad: links Titel und Beschreibung, rechts der Rest
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: SingleChildScrollView(
+                              primary: false,
+                              padding: pagePadding.copyWith(right: 10),
+                              child: panel(
+                                  [...left, _descriptionSection(context)]),
                             ),
-                            const SizedBox(width: 20),
-                            // Right: other fields stacked
-                            Expanded(
-                              flex: 1,
-                              child: Container(
-                                decoration: panelDecoration,
-                                padding: panelPadding,
-                                child: SingleChildScrollView(
-                                  primary: false,
-                                  child: Column(
-                                    children: [
-                                      _FieldRow(
-                                        label: L10n.of(context).dueDate,
-                                        value: _due == null
-                                            ? '—'
-                                            : _due!
-                                                .toLocal()
-                                                .toString()
-                                                .substring(0, 16),
-                                        onTap: () => _pickDueDate(context),
-                                        trailing: _due == null
-                                            ? null
-                                            : CupertinoButton(
-                                                padding: EdgeInsets.zero,
-                                                onPressed: _clearDueDate,
-                                                child: Semantics(
-                                                  label: L10n.of(context)
-                                                      .removeDate,
-                                                  child: const Icon(
-                                                      CupertinoIcons
-                                                          .clear_circled,
-                                                      size: 20),
-                                                ),
-                                              ),
-                                      ),
-                                      _FieldRow(
-                                        label: L10n.of(context).column,
-                                        value: _columns
-                                            .firstWhere(
-                                                (c) => c.id == _currentStackId,
-                                                orElse: () => deck.Column(
-                                                    id: -1,
-                                                    title: '—',
-                                                    cards: const []))
-                                            .title,
-                                        onTap: () => _pickStack(context),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                              child: Text(
-                                                  L10n.of(context)
-                                                      .labelsCaption,
-                                                  style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.w600))),
-                                          CupertinoButton(
-                                            padding: EdgeInsets.zero,
-                                            onPressed: () =>
-                                                _editLabels(context),
-                                            child: const Icon(
-                                                CupertinoIcons
-                                                    .pencil_circle_fill,
-                                                size: 22),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Wrap(
-                                        spacing: 6,
-                                        runSpacing: 6,
-                                        children: (_card?.labels ??
-                                                const <Label>[])
-                                            .map<Widget>((l) => _LabelPill(
-                                                label: l,
-                                                onRemove: () => _toggleLabel(l,
-                                                    remove: true)))
-                                            .toList(),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      Container(
-                                          height: 1,
-                                          color: CupertinoColors.separator),
-                                      const SizedBox(height: 16),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                              child: Text(
-                                                  L10n.of(context).assigned,
-                                                  style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.w600))),
-                                          CupertinoButton(
-                                            padding: EdgeInsets.zero,
-                                            onPressed: () =>
-                                                _assignUser(context),
-                                            child: const Icon(
-                                                CupertinoIcons
-                                                    .pencil_circle_fill,
-                                                size: 22),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                      _assigneesLoading
-                                          ? const CupertinoActivityIndicator()
-                                          : Wrap(
-                                              spacing: 6,
-                                              runSpacing: 6,
-                                              children: ((_card?.assignees ??
-                                                          const <UserRef>[])
-                                                      .where((u) =>
-                                                          !_assigneesHide
-                                                              .contains(u.id
-                                                                  .toLowerCase()))
-                                                      .toList())
-                                                  .map<Widget>((u) =>
-                                                      _AssigneePill(
-                                                          user: u,
-                                                          onRemove: () =>
-                                                              _toggleAssignee(u,
-                                                                  remove:
-                                                                      true)))
-                                                  .toList(),
-                                            ),
-                                      const SizedBox(height: 8),
-                                      Container(
-                                          height: 1,
-                                          color: CupertinoColors.separator),
-                                      const SizedBox(height: 16),
-                                      // Attachments (wide layout)
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                              child: Text(
-                                                  L10n.of(context).attachments,
-                                                  style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.w600))),
-                                          CupertinoButton(
-                                            padding: EdgeInsets.zero,
-                                            onPressed: _uploadingAttachment
-                                                ? null
-                                                : () async =>
-                                                    _handleAttachmentUpload(),
-                                            child: _uploadingAttachment
-                                                ? const CupertinoActivityIndicator()
-                                                : const Icon(
-                                                    CupertinoIcons.plus_circle,
-                                                    size: 20),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                      if (_attachmentsLoading)
-                                        const Center(
-                                            child: CupertinoActivityIndicator())
-                                      else if (_attachments.isEmpty)
-                                        Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: Text(
-                                              L10n.of(context).noAttachments,
-                                              style: const TextStyle(
-                                                  color: CupertinoColors
-                                                      .systemGrey)),
-                                        )
-                                      else
-                                        Column(
-                                          children: _attachments.map((a) {
-                                            final ext =
-                                                (a['extendedData'] as Map?)
-                                                    ?.cast<String, dynamic>();
-                                            final info = (ext?['info'] as Map?)
-                                                ?.cast<String, dynamic>();
-                                            final filenameOnly =
-                                                (info?['filename'])?.toString();
-                                            final extensionOnly =
-                                                (info?['extension'])
-                                                    ?.toString();
-                                            final basename =
-                                                (info?['basename'])?.toString();
-                                            String name = (a['title'] ??
-                                                    a['fileName'] ??
-                                                    a['data'] ??
-                                                    L10n.of(context)
-                                                        .attachmentFallback)
-                                                .toString();
-                                            if (basename != null &&
-                                                basename.isNotEmpty) {
-                                              name = basename;
-                                            } else if (filenameOnly != null &&
-                                                filenameOnly.isNotEmpty) {
-                                              name = extensionOnly != null &&
-                                                      extensionOnly.isNotEmpty
-                                                  ? '$filenameOnly.$extensionOnly'
-                                                  : filenameOnly;
-                                            }
-                                            // Robust: ID aus mehreren Feldern und auch Strings akzeptieren
-                                            int? id;
-                                            final rawId = a['id'] ??
-                                                a['attachmentId'] ??
-                                                a['attachment_id'];
-                                            if (rawId is num) {
-                                              id = rawId.toInt();
-                                            } else if (rawId is String) {
-                                              id = int.tryParse(rawId);
-                                            }
-                                            final size = ((ext?['filesize'] ??
-                                                    a['size']) as num?)
-                                                ?.toInt();
-                                            return Row(
-                                              children: [
-                                                // Open attachment on tap (wide layout)
-                                                Expanded(
-                                                  child: CupertinoButton(
-                                                    padding: EdgeInsets.zero,
-                                                    onPressed: () async {
-                                                      final app = context
-                                                          .read<AppState>();
-                                                      final base = app.baseUrl;
-                                                      final user = app.username;
-                                                      final pass = await app
-                                                          .storage
-                                                          .read(
-                                                              key: 'password');
-                                                      if (base == null ||
-                                                          user == null ||
-                                                          pass == null) return;
-
-                                                      // Open web links directly
-                                                      final dataStr =
-                                                          (a['data'] ?? '')
-                                                              .toString();
-                                                      if (!_isFileAttachment(a) && (dataStr.startsWith(
-                                                              'http://') ||
-                                                          dataStr.startsWith(
-                                                              'https://') ||
-                                                          dataStr.startsWith(
-                                                              '/'))) {
-                                                        try {
-                                                          final String b =
-                                                              (base ?? '')
-                                                                  .trim();
-                                                          final Uri uri = dataStr
-                                                                  .startsWith(
-                                                                      '/')
-                                                              ? ((b.isEmpty ||
-                                                                      b == '/')
-                                                                  ? Uri.parse(
-                                                                      dataStr)
-                                                                  : Uri.parse(b +
-                                                                      dataStr))
-                                                              : Uri.parse(
-                                                                  dataStr);
-                                                          await launchUrl(uri,
-                                                              mode: LaunchMode
-                                                                  .externalApplication);
-                                                        } catch (_) {}
-                                                        return;
-                                                      }
-
-                                                      // Prefer WebDAV path
-                                                      final ext =
-                                                          (a['extendedData']
-                                                                  as Map?)
-                                                              ?.cast<String,
-                                                                  dynamic>();
-                                                      final info =
-                                                          (ext?['info'] as Map?)
-                                                              ?.cast<String,
-                                                                  dynamic>();
-                                                      String? remotePath = (ext?[
-                                                                  'path'] ??
-                                                              info?['path'] ??
-                                                              info?[
-                                                                  'pathRelative'] ??
-                                                              a['relativePath'] ??
-                                                              a['path'] ??
-                                                              a['data'])
-                                                          ?.toString();
-                                                      if (remotePath != null &&
-                                                          remotePath
-                                                              .isNotEmpty &&
-                                                          !remotePath
-                                                              .startsWith(
-                                                                  '/')) {
-                                                        remotePath =
-                                                            '/$remotePath';
-                                                      }
-                                                      if (remotePath != null) {
-                                                        remotePath = remotePath
-                                                            .replaceAll(
-                                                                RegExp(
-                                                                    r'/{2,}'),
-                                                                '/');
-                                                      }
-
-                                                      final res =
-                                                          await _downloadAttachmentWithOverlay(
-                                                              base: base,
-                                                              user: user,
-                                                              pass: pass,
-                                                              remotePath:
-                                                                  remotePath,
-                                                              attachmentId:
-                                                                  id,
- attachmentType: _attachmentType(a));
-                                                      if (res == null) return;
-                                                      final mime = res.headers[
-                                                          'content-type'];
-                                                      final bytes =
-                                                          res.bodyBytes;
-                                                      final isImage = (mime ??
-                                                              '')
-                                                          .startsWith('image/');
-                                                      final isAudio = (mime ??
-                                                                  '')
-                                                              .startsWith(
-                                                                  'audio/') ||
-                                                          name
-                                                              .toLowerCase()
-                                                              .endsWith(
-                                                                  '.mp3') ||
-                                                          name
-                                                              .toLowerCase()
-                                                              .endsWith(
-                                                                  '.m4a') ||
-                                                          name
-                                                              .toLowerCase()
-                                                              .endsWith('.wav');
-                                                      if (isImage) {
-                                                        if (!mounted) return;
-                                                        Navigator.of(context).push(
-                                                            CupertinoPageRoute(
-                                                                builder: (_) =>
-                                                                    AttachmentPreviewPage(
-                                                                        name:
-                                                                            name,
-                                                                        bytes:
-                                                                            bytes,
-                                                                        mime:
-                                                                            mime)));
-                                                      } else {
-                                                        // Issue #78: siehe
-                                                        // _openOrShareLocalFile
-                                                        final tempDir =
-                                                            (await getTemporaryDirectory())
-                                                                .path;
-                                                        final path =
-                                                            '$tempDir/$name';
-                                                        final file = File(path);
-                                                        await file.writeAsBytes(
-                                                            bytes);
-                                                        await _openOrShareLocalFile(
-                                                            path, name,
-                                                            isAudio: isAudio);
-                                                      }
-                                                    },
-                                                    child: Align(
-                                                      alignment:
-                                                          Alignment.centerLeft,
-                                                      child: Row(
-                                                        children: [
-                                                          const Icon(
-                                                              CupertinoIcons
-                                                                  .paperclip),
-                                                          const SizedBox(
-                                                              width: 8),
-                                                          Expanded(
-                                                              child: Text(size ==
-                                                                      null
-                                                                  ? name
-                                                                  : '$name (${(size / 1024).toStringAsFixed(1)} KB)')),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                                if (id != null)
-                                                  CupertinoButton(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                                                    // 2.6: ⋯-Menü statt sofort löschendem Mülleimer
-                                                    onPressed: () => _showAttachmentActions(a, name),
-                                                    child: const Icon(CupertinoIcons.ellipsis_circle,
-                                                        size: 20),
-                                                  ),
-                                              ],
-                                            );
-                                          }).toList(),
-                                        ),
-                                      const SizedBox(height: 12),
-                                      Container(
-                                          height: 1,
-                                          color: CupertinoColors.separator),
-                                      const SizedBox(height: 16),
-                                      // Comments (wide layout)
-                                      Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: Text(L10n.of(context).comments,
-                                            style: const TextStyle(
-                                                fontWeight: FontWeight.w600)),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      if (_commentsLoading)
-                                        const Center(
-                                            child: CupertinoActivityIndicator())
-                                      else if (_comments.isEmpty)
-                                        Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: Text(
-                                              L10n.of(context).noComments,
-                                              style: const TextStyle(
-                                                  color: CupertinoColors
-                                                      .systemGrey)),
-                                        )
-                                      else
-                                        Column(
-                                          children: _comments
-                                              .map<Widget>((c) =>
-                                                  _CommentTileInline(
-                                                    comment: c,
-                                                    isMine: (context
-                                                                .read<
-                                                                    AppState>()
-                                                                .username ??
-                                                            '') ==
-                                                        c.actorId,
-                                                    onReply: (id) => setState(
-                                                        () => _replyTo = id),
-                                                    onDelete: (id) async {
-                                                      final app = context
-                                                          .read<AppState>();
-                                                      final base = app.baseUrl;
-                                                      final user = app.username;
-                                                      final pass = await app
-                                                          .storage
-                                                          .read(
-                                                              key: 'password');
-                                                      if (base == null ||
-                                                          user == null ||
-                                                          pass == null) return;
-                                                      final ok = await app.api
-                                                          .deleteComment(
-                                                              base,
-                                                              user,
-                                                              pass,
-                                                              widget.cardId,
-                                                              id);
-                                                      if (ok)
-                                                        setState(() {
-                                                          _comments = _comments
-                                                              .where((x) =>
-                                                                  x.id != id)
-                                                              .toList();
-                                                        });
-                                                    },
-                                                  ))
-                                              .toList(),
-                                        ),
-                                      const SizedBox(height: 8),
-                                      _buildMentionSuggestions(context),
-                                      Row(
-                                        children: [
-                                          if (_replyTo != null) ...[
-                                            GestureDetector(
-                                              onTap: () => setState(
-                                                  () => _replyTo = null),
-                                              child: const Icon(
-                                                  CupertinoIcons
-                                                      .xmark_circle_fill,
-                                                  size: 18,
-                                                  color: CupertinoColors
-                                                      .systemGrey),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Text(L10n.of(context).reply,
-                                                style: const TextStyle(
-                                                    color: CupertinoColors
-                                                        .systemGrey)),
-                                            const SizedBox(width: 8),
-                                          ],
-                                          Expanded(
-                                            child: CupertinoTextField(
-                                              controller: _commentCtrl,
-                                              placeholder:
-                                                  L10n.of(context).writeComment,
-                                              maxLines: 3,
-                                              minLines: 1,
-                                              // NC 2.0: Pill-Eingabefeld
-                                              padding: const EdgeInsets
-                                                  .symmetric(
-                                                  horizontal: 14,
-                                                  vertical: 9),
-                                              decoration: BoxDecoration(
-                                                color: CupertinoColors
-                                                    .systemGrey
-                                                    .withOpacity(0.12),
-                                                borderRadius:
-                                                    BorderRadius.circular(
-                                                        DT.radiusXl),
-                                              ),
-                                              onSubmitted: (_) =>
-                                                  _sendComment(),
-                                              onChanged: (_) =>
-                                                  _onCommentChanged(),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          CupertinoButton.filled(
-                                            padding: const EdgeInsets.all(10),
-                                            borderRadius:
-                                                BorderRadius.circular(
-                                                    DT.radiusFull),
-                                            onPressed: _sendingComment
-                                                ? null
-                                                : _sendComment,
-                                            child: _sendingComment
-                                                ? const CupertinoActivityIndicator()
-                                                : const Icon(
-                                                    CupertinoIcons
-                                                        .paperplane_fill,
-                                                    size: 20),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Container(
-                                          height: 1,
-                                          color: CupertinoColors.separator),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                          ),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              primary: false,
+                              padding: pagePadding.copyWith(left: 10),
+                              child: panel(
+                                  [..._propertyRows(context), ...sections]),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       );
                     },
                   ),
                 ),
     );
+  }
+
+  Widget _titleField(BuildContext context) => CupertinoTextField(
+        controller: _titleCtrl,
+        focusNode: _titleFocus,
+        autofocus: widget.startEditing,
+        placeholder: L10n.of(context).title,
+        // Lange Titel umbrechen, aber Eingabe schließt ab statt eine neue
+        // Zeile zu beginnen.
+        maxLines: null,
+        keyboardType: TextInputType.text,
+        textInputAction: TextInputAction.done,
+        textCapitalization: TextCapitalization.sentences,
+        inputFormatters: [
+          FilteringTextInputFormatter.deny(RegExp(r'\n'),
+              replacementString: ' '),
+        ],
+        style: const TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
+            height: 1.2),
+        decoration: null,
+        padding: EdgeInsets.zero,
+        onSubmitted: (_) => _titleFocus.unfocus(),
+      );
+
+  /// Status, Fälligkeit, Liste, Schlagworte und Personen als gleich
+  /// aufgebaute Zeilen.
+  List<Widget> _propertyRows(BuildContext context) {
+    final l10n = L10n.of(context);
+    final due = _due;
+    final overdue =
+        due != null && !_isDoneCard && due.isBefore(DateTime.now());
+    final labels = _card?.labels ?? const <Label>[];
+    final people = (_card?.assignees ?? const <UserRef>[])
+        .where((u) => !_assigneesHide.contains(u.id.toLowerCase()))
+        .toList();
+    Widget add() => Text(l10n.addValue,
+        style: TextStyle(
+            color: CupertinoColors.secondaryLabel.resolveFrom(context)));
+    return [
+      _PropertyRow(
+        icon: CupertinoIcons.checkmark_circle,
+        label: l10n.cardDone,
+        onTap: () => _toggleDone(!_isDoneCard),
+        trailing: CupertinoSwitch(value: _isDoneCard, onChanged: _toggleDone),
+      ),
+      _PropertyRow(
+        icon: CupertinoIcons.calendar,
+        label: l10n.dueDate,
+        onTap: () => _pickDueDate(context),
+        value: due == null
+            ? add()
+            : Text(_formatDateTime(context, due),
+                textAlign: TextAlign.right,
+                style: overdue
+                    ? TextStyle(
+                        color:
+                            CupertinoColors.destructiveRed.resolveFrom(context),
+                        fontWeight: FontWeight.w600)
+                    : null),
+        trailing: due == null
+            ? null
+            : CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: _clearDueDate,
+                child: Icon(CupertinoIcons.clear_circled_solid,
+                    size: 18,
+                    color: CupertinoColors.tertiaryLabel.resolveFrom(context),
+                    semanticLabel: l10n.removeDate),
+              ),
+      ),
+      _PropertyRow(
+        icon: CupertinoIcons.rectangle_split_3x1,
+        label: l10n.column,
+        onTap: () => _pickStack(context),
+        value: Text(
+          _columns
+              .firstWhere((c) => c.id == _currentStackId,
+                  orElse: () =>
+                      deck.Column(id: -1, title: '—', cards: const []))
+              .title,
+          textAlign: TextAlign.right,
+        ),
+      ),
+      _PropertyRow(
+        icon: CupertinoIcons.tag,
+        label: l10n.labelsCaption,
+        onTap: () => _editLabels(context),
+        value: labels.isEmpty
+            ? add()
+            : Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 6,
+                runSpacing: 6,
+                children: [for (final l in labels) _LabelPill(label: l)],
+              ),
+      ),
+      _PropertyRow(
+        icon: CupertinoIcons.person,
+        label: l10n.assigned,
+        onTap: () => _assignUser(context),
+        last: true,
+        value: _assigneesLoading && people.isEmpty
+            ? const CupertinoActivityIndicator(radius: 8)
+            : people.isEmpty
+                ? add()
+                : Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final u in people)
+                        _AssigneePill(
+                            user: u,
+                            onRemove: () => _toggleAssignee(u, remove: true)),
+                    ],
+                  ),
+      ),
+    ];
+  }
+
+  Widget _descriptionSection(BuildContext context) {
+    final l10n = L10n.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_failedPatch != null) ...[
+          Container(
+            padding: const EdgeInsets.only(left: 12),
+            decoration: BoxDecoration(
+              color: CupertinoColors.systemRed
+                  .resolveFrom(context)
+                  .withOpacity(0.12),
+              borderRadius: BorderRadius.circular(DT.radiusM),
+            ),
+            child: Row(
+              children: [
+                const Icon(CupertinoIcons.exclamationmark_triangle, size: 18),
+                const SizedBox(width: 8),
+                Expanded(child: Text(l10n.notSaved)),
+                CupertinoButton(
+                    onPressed: _savesRunning > 0 ? null : _retrySave,
+                    child: Text(l10n.retrySave)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        MarkdownEditor(
+          controller: _descCtrl,
+          focusNode: _descFocus,
+          title: l10n.descriptionLabel,
+          placeholder: l10n.addDescription,
+          saving: _saving || _savesRunning > 0,
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _attachmentsSection(BuildContext context) {
+    return [
+      Row(
+        children: [
+          Expanded(
+              child:
+                  _SectionHeader(title: L10n.of(context).attachments)),
+          CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: _uploadingAttachment
+                ? null
+                : () async =>
+                    _handleAttachmentUpload(),
+            child: _uploadingAttachment
+                ? const CupertinoActivityIndicator()
+                : const Icon(
+                    CupertinoIcons.plus_circle,
+                    size: 20),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      if (_attachmentsLoading)
+        const Center(
+            child: CupertinoActivityIndicator())
+      else if (_attachments.isEmpty)
+        Text(L10n.of(context).noAttachments,
+            style: const TextStyle(
+                color: CupertinoColors.systemGrey))
+      else
+        Column(
+          children: _attachments.map((a) {
+            final ext = (a['extendedData'] as Map?)
+                ?.cast<String, dynamic>();
+            final info = (ext?['info'] as Map?)
+                ?.cast<String, dynamic>();
+            final filenameOnly =
+                (info?['filename'])?.toString();
+            final extensionOnly =
+                (info?['extension'])?.toString();
+            final basename =
+                (info?['basename'])?.toString();
+            String name = (a['title'] ??
+                    a['fileName'] ??
+                    a['data'] ??
+                    L10n.of(context)
+                        .attachmentFallback)
+                .toString();
+            if (basename != null &&
+                basename.isNotEmpty) {
+              name = basename;
+            } else if (filenameOnly != null &&
+                filenameOnly.isNotEmpty) {
+              name = extensionOnly != null &&
+                      extensionOnly.isNotEmpty
+                  ? '$filenameOnly.$extensionOnly'
+                  : filenameOnly;
+            }
+            // Robust: ID aus mehreren Feldern und auch Strings akzeptieren
+            int? id;
+            final rawId = a['id'] ??
+                a['attachmentId'] ??
+                a['attachment_id'];
+            if (rawId is num) {
+              id = rawId.toInt();
+            } else if (rawId is String) {
+              id = int.tryParse(rawId);
+            }
+            final size = ((ext?['filesize'] ??
+                    a['size']) as num?)
+                ?.toInt();
+            return Row(
+              children: [
+                Expanded(
+                  child: CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: () async {
+                      final app =
+                          context.read<AppState>();
+                      final base = app.baseUrl;
+                      final user = app.username;
+                      final pass = await app.storage
+                          .read(key: 'password');
+                      if (base == null ||
+                          user == null ||
+                          pass == null) return;
+
+                      // Try to open web links directly (absolute or server-relative)
+                      final dataStr =
+                          (a['data'] ?? '')
+                              .toString();
+                      if (!_isFileAttachment(a) && (dataStr.startsWith(
+                              'http://') ||
+                          dataStr.startsWith(
+                              'https://') ||
+                          dataStr.startsWith('/'))) {
+                        try {
+                          final String b =
+                              (base ?? '').trim();
+                          final Uri uri = dataStr
+                                  .startsWith('/')
+                              ? ((b.isEmpty ||
+                                      b == '/')
+                                  ? Uri.parse(
+                                      dataStr)
+                                  : Uri.parse(
+                                      b + dataStr))
+                              : Uri.parse(dataStr);
+                          await launchUrl(uri,
+                              mode: LaunchMode
+                                  .externalApplication);
+                        } catch (_) {}
+                        return;
+                      }
+
+                      // Prefer WebDAV path when present
+                      final ext = (a['extendedData']
+                              as Map?)
+                          ?.cast<String, dynamic>();
+                      final info = (ext?['info']
+                              as Map?)
+                          ?.cast<String, dynamic>();
+                      String? remotePath = (ext?[
+                                  'path'] ??
+                              info?['path'] ??
+                              info?[
+                                  'pathRelative'] ??
+                              a['relativePath'] ??
+                              a['path'] ??
+                              a['data'])
+                          ?.toString();
+                      if (remotePath != null &&
+                          remotePath.isNotEmpty &&
+                          !remotePath
+                              .startsWith('/')) {
+                        remotePath = '/$remotePath';
+                      }
+                      if (remotePath != null) {
+                        // normalize accidental double slashes except the initial one
+                        remotePath =
+                            remotePath.replaceAll(
+                                RegExp(r'/{2,}'),
+                                '/');
+                      }
+
+                      final res =
+                          await _downloadAttachmentWithOverlay(
+                              base: base,
+                              user: user,
+                              pass: pass,
+                              remotePath:
+                                  remotePath,
+                              attachmentId: id,
+attachmentType: _attachmentType(a));
+                      if (res == null) return;
+                      final mime = res
+                          .headers['content-type'];
+                      final bytes = res.bodyBytes;
+                      final isImage = (mime ?? '')
+                          .startsWith('image/');
+                      final isAudio = (mime ?? '')
+                              .startsWith(
+                                  'audio/') ||
+                          name
+                              .toLowerCase()
+                              .endsWith('.mp3') ||
+                          name
+                              .toLowerCase()
+                              .endsWith('.m4a') ||
+                          name
+                              .toLowerCase()
+                              .endsWith('.wav');
+                      if (isImage) {
+                        if (!mounted) return;
+                        Navigator.of(context).push(
+                            CupertinoPageRoute(
+                                builder: (_) =>
+                                    AttachmentPreviewPage(
+                                        name: name,
+                                        bytes:
+                                            bytes,
+                                        mime:
+                                            mime)));
+                      } else {
+                        // Issue #78: siehe
+                        // _openOrShareLocalFile
+                        final tempDir =
+                            (await getTemporaryDirectory())
+                                .path;
+                        final path =
+                            '$tempDir/$name';
+                        final file = File(path);
+                        await file
+                            .writeAsBytes(bytes);
+                        await _openOrShareLocalFile(
+                            path, name,
+                            isAudio: isAudio);
+                      }
+                    },
+                    child: Align(
+                      alignment:
+                          Alignment.centerLeft,
+                      child: Row(
+                        children: [
+                          const Icon(CupertinoIcons
+                              .paperclip),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: Text(size ==
+                                      null
+                                  ? name
+                                  : '$name (${(size / 1024).toStringAsFixed(1)} KB)')),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (id != null)
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    // 2.6: ⋯-Menü statt sofort löschendem Mülleimer
+                    onPressed: () => _showAttachmentActions(a, name),
+                    child: const Icon(CupertinoIcons.ellipsis_circle,
+                        size: 20),
+                  ),
+              ],
+            );
+          }).toList(),
+        ),
+    ];
+  }
+
+  Future<bool> _confirmDeleteComment() async {
+    final l10n = L10n.of(context);
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(l10n.deleteCommentTitle),
+        actions: [
+          CupertinoDialogAction(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(l10n.cancel)),
+          CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(l10n.delete)),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  List<Widget> _commentsSection(BuildContext context) {
+    return [
+      _SectionHeader(title: L10n.of(context).comments),
+      const SizedBox(height: 8),
+      if (_commentsLoading)
+        const Center(
+            child: CupertinoActivityIndicator())
+      else if (_comments.isEmpty)
+        Text(L10n.of(context).noComments,
+            style: const TextStyle(
+                color: CupertinoColors.systemGrey))
+      else
+        Column(
+          children: _comments
+              .map((c) => _CommentTileInline(
+                    comment: c,
+                    isMine: (context
+                                .read<AppState>()
+                                .username ??
+                            '') ==
+                        c.actorId,
+                    onReply: (id) => setState(
+                        () => _replyTo = id),
+                    onDelete: (id) async {
+                  if (!await _confirmDeleteComment()) return;
+                  if (!mounted) return;
+                      final app =
+                          context.read<AppState>();
+                      final base = app.baseUrl;
+                      final user = app.username;
+                      final pass = await app.storage
+                          .read(key: 'password');
+                      if (base == null ||
+                          user == null ||
+                          pass == null) return;
+                      final ok = await app.api
+                          .deleteComment(
+                              base,
+                              user,
+                              pass,
+                              widget.cardId,
+                              id);
+                      if (ok) {
+                        setState(() {
+                          _comments = _comments
+                              .where(
+                                  (x) => x.id != id)
+                              .toList();
+                        });
+                        context
+                            .read<AppState>()
+                            .setCardCommentsCount(
+                                widget.cardId,
+                                _comments.length);
+                      }
+                    },
+                  ))
+              .toList(),
+        ),
+      const SizedBox(height: 8),
+      _buildMentionSuggestions(context),
+      Row(
+        children: [
+          if (_replyTo != null) ...[
+            GestureDetector(
+              onTap: () =>
+                  setState(() => _replyTo = null),
+              child: const Icon(
+                  CupertinoIcons.xmark_circle_fill,
+                  size: 18,
+                  color:
+                      CupertinoColors.systemGrey),
+            ),
+            const SizedBox(width: 6),
+            Text(L10n.of(context).reply,
+                style: const TextStyle(
+                    color: CupertinoColors
+                        .systemGrey)),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: CupertinoTextField(
+              controller: _commentCtrl,
+              placeholder:
+                  L10n.of(context).writeComment,
+              maxLines: 3,
+              minLines: 1,
+              // NC 2.0: Pill-Eingabefeld
+              padding: const EdgeInsets
+                  .symmetric(
+                  horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(
+                color: CupertinoColors
+                    .systemGrey
+                    .withOpacity(0.12),
+                borderRadius:
+                    BorderRadius.circular(
+                        DT.radiusXl),
+              ),
+              onSubmitted: (_) => _sendComment(),
+              onChanged: (_) => _onCommentChanged(),
+            ),
+          ),
+          const SizedBox(width: 8),
+          CupertinoButton.filled(
+            padding: const EdgeInsets.all(10),
+            borderRadius: BorderRadius.circular(
+                DT.radiusFull),
+            onPressed: _sendingComment
+                ? null
+                : _sendComment,
+            child: _sendingComment
+                ? const CupertinoActivityIndicator()
+                : const Icon(
+                    CupertinoIcons
+                        .paperplane_fill,
+                    size: 20),
+          ),
+        ],
+      ),
+    ];
   }
 
   /// Issue #78: Anker-Rect fürs Share-Sheet. Auf dem iPad zeigt iOS
@@ -2799,94 +2277,110 @@ class _CardDetailPageState extends State<CardDetailPage> {
 
   Future<void> _pickDueDate(BuildContext context) async {
     final now = DateTime.now();
-    final initial = _due ?? now;
-    final date = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(now.year - 5),
-      lastDate: DateTime(now.year + 5),
-      helpText: L10n.of(context).dueDate,
+    var selected = _due?.toLocal() ??
+        DateTime(now.year, now.month, now.day + 1, 9);
+    final confirmed = await _showPickerSheet(
+      confirmLabel: L10n.of(context).editDone,
+      picker: CupertinoDatePicker(
+        initialDateTime: selected,
+        minimumYear: now.year - 5,
+        maximumYear: now.year + 10,
+        use24hFormat: MediaQuery.of(context).alwaysUse24HourFormat ||
+            L10n.of(context).locale.languageCode != 'en',
+        onDateTimeChanged: (v) => selected = v,
+      ),
     );
-    if (date == null) return;
-    final timeOfDay = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(initial),
-      helpText: L10n.of(context).timeLabel,
-    );
-    final selected = DateTime(
-      date.year,
-      date.month,
-      date.day,
-      timeOfDay?.hour ?? initial.hour,
-      timeOfDay?.minute ?? initial.minute,
-    );
+    if (!confirmed || !mounted) return;
     setState(() {
       _due = selected;
       _dueDirty = true;
     });
-    await _savePatch({'duedate': selected.toUtc().toIso8601String()},
-        optimistic: true);
+    await _savePatch({'duedate': selected.toUtc().toIso8601String()});
+  }
+
+  /// Auswahl-Blatt mit Rad. Nur der Bestätigen-Knopf liefert `true`,
+  /// Abbrechen und Danebentippen ändern nichts.
+  Future<bool> _showPickerSheet(
+      {required Widget picker, required String confirmLabel}) async {
+    final ok = await showCupertinoModalPopup<bool>(
+      context: context,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: CupertinoColors.systemBackground.resolveFrom(ctx),
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(DT.radiusXl)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  CupertinoButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: Text(L10n.of(context).cancel),
+                  ),
+                  CupertinoButton(
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: Text(confirmLabel,
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ),
+              SizedBox(height: 216, child: picker),
+            ],
+          ),
+        ),
+      ),
+    );
+    return ok ?? false;
   }
 
   Future<void> _pickStack(BuildContext context) async {
     if (_columns.isEmpty) return;
     final idxCurrent = _columns.indexWhere((c) => c.id == _currentStackId);
     int sel = idxCurrent >= 0 ? idxCurrent : 0;
-    await showCupertinoModalPopup(
-      context: context,
-      builder: (sheetContext) => Container(
-        height: 260,
-        color: CupertinoColors.systemBackground.resolveFrom(sheetContext),
-        child: Column(
-          children: [
-            Expanded(
-              child: CupertinoPicker(
-                itemExtent: 36,
-                scrollController: FixedExtentScrollController(initialItem: sel),
-                onSelectedItemChanged: (v) => sel = v,
-                children: _columns
-                    .map((c) => Center(
-                          child: Text(
-                            c.title,
-                            style: TextStyle(
-                                color: CupertinoColors.label
-                                    .resolveFrom(sheetContext)),
-                          ),
-                        ))
-                    .toList(),
-              ),
-            ),
-            CupertinoButton(
-              child: Text(L10n.of(context).move),
-              onPressed: () => Navigator.of(sheetContext).pop(),
-            )
-          ],
-        ),
+    final confirmed = await _showPickerSheet(
+      confirmLabel: L10n.of(context).move,
+      picker: CupertinoPicker(
+        itemExtent: 36,
+        scrollController: FixedExtentScrollController(initialItem: sel),
+        onSelectedItemChanged: (v) => sel = v,
+        children: _columns.map((c) => Center(child: Text(c.title))).toList(),
       ),
     );
+    if (!confirmed || !mounted) return;
     final prevStack = _currentStackId;
     final newStack = _columns[sel].id;
-    setState(() {
-      _currentStackId = newStack;
-    });
-    // Optimistic local move
-    final app = context.read<AppState>();
-    final boardId = widget.boardId ?? app.activeBoard?.id;
-    if (boardId != null) {
-      app.updateLocalCard(
-          boardId: boardId,
-          stackId: prevStack!,
-          cardId: widget.cardId,
-          moveToStackId: newStack);
+    if (prevStack == null || newStack == prevStack) return;
+    final boardId = widget.boardId ?? _app.activeBoard?.id;
+    void moveLocally(int from, int to) {
+      _update(() => _currentStackId = to);
+      if (boardId != null) {
+        _app.updateLocalCard(
+            boardId: boardId,
+            stackId: from,
+            cardId: widget.cardId,
+            moveToStackId: to);
+      }
     }
-    // Direkt per Update-API mit priorisiertem Zielpfad verschieben (schneller, weniger Requests)
-    await _savePatch({'stackId': newStack}, useStackId: prevStack);
+
+    // Offenen Text noch unter der alten Liste sichern
+    await _saveTextNow();
+    moveLocally(prevStack, newStack);
+    final ok = await _savePatch({'stackId': newStack}, useStackId: prevStack);
+    if (!ok) moveLocally(newStack, prevStack);
   }
 
   Future<void> _editLabels(BuildContext context) async {
     // Build label list: aggregate from cards + complement with board detail/boards list if available
     final app = context.read<AppState>();
-    final cols = app.columnsForActiveBoard();
+    final labelBoardId = widget.boardId ?? app.activeBoard?.id;
+    final cols = labelBoardId == null
+        ? const <deck.Column>[]
+        : app.columnsForBoard(labelBoardId);
     final map = <int, Label>{};
     for (final c in cols.expand((c) => c.cards)) {
       for (final l in c.labels) {
@@ -2927,83 +2421,133 @@ class _CardDetailPageState extends State<CardDetailPage> {
     _allLabels = map.values.toList();
     final selected =
         Set<int>.from((_card?.labels ?? const []).map((l) => l.id));
+    if (!mounted) return;
+    final before = Set<int>.from(selected);
+    Label? created;
     await showCupertinoModalPopup(
       context: context,
-      builder: (sheetContext) {
-        final app = context.read<AppState>();
-        return CupertinoActionSheet(
-          title: Text(L10n.of(context).labels),
-          message: SizedBox(
-            height: 260,
-            child: ListView(
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheet) => Container(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.6),
+          decoration: BoxDecoration(
+            color: CupertinoColors.systemBackground.resolveFrom(sheetContext),
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(DT.radiusXl)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                ..._allLabels.map((l) => CupertinoActionSheetAction(
-                      onPressed: () async {
-                        Navigator.of(sheetContext).pop();
-                        await _toggleLabel(l, remove: selected.contains(l.id));
-                      },
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(l.title.isEmpty ? 'Label ${l.id}' : l.title),
-                          if (selected.contains(l.id))
-                            const Icon(CupertinoIcons.check_mark)
-                        ],
-                      ),
-                    )),
-                if (app.localMode)
-                  CupertinoActionSheetAction(
-                    onPressed: () async {
-                      Navigator.of(sheetContext).pop();
-                      final ctrl = TextEditingController();
-                      await showCupertinoDialog(
-                        context: context,
-                        builder: (ctx) => CupertinoAlertDialog(
-                          title: Text(L10n.of(context).newLabel),
-                          content: Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: CupertinoTextField(
-                              controller: ctrl,
-                              placeholder: L10n.of(context).title,
-                              autofocus: true,
-                            ),
+                Row(
+                  children: [
+                    const SizedBox(width: 20),
+                    Expanded(
+                      child: Text(L10n.of(context).labelsCaption,
+                          style: CupertinoTheme.of(sheetContext)
+                              .textTheme
+                              .navTitleTextStyle),
+                    ),
+                    CupertinoButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                      child: Text(L10n.of(context).editDone,
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ],
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                    children: [
+                      for (final l in _allLabels)
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          onPressed: () => setSheet(() {
+                            if (!selected.remove(l.id)) selected.add(l.id);
+                          }),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 14,
+                                height: 14,
+                                decoration: BoxDecoration(
+                                    color: _labelColor(l),
+                                    shape: BoxShape.circle),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  l.title.isEmpty ? 'Label ${l.id}' : l.title,
+                                  style: TextStyle(
+                                      color: CupertinoColors.label
+                                          .resolveFrom(sheetContext)),
+                                ),
+                              ),
+                              if (selected.contains(l.id))
+                                const Icon(CupertinoIcons.check_mark, size: 20),
+                            ],
                           ),
-                          actions: [
-                            CupertinoDialogAction(
-                                onPressed: () => Navigator.of(ctx).pop(),
-                                child: Text(L10n.of(context).cancel)),
-                            CupertinoDialogAction(
-                              isDefaultAction: true,
-                              onPressed: () {
-                                Navigator.of(ctx).pop();
-                              },
-                              child: Text(L10n.of(context).create),
-                            ),
-                          ],
                         ),
-                      );
-                      final t = ctrl.text.trim();
-                      if (t.isNotEmpty) {
-                        final newLabel = Label(
-                            id: -DateTime.now().millisecondsSinceEpoch,
-                            title: t,
-                            color: '#AAAAAA');
-                        await _toggleLabel(newLabel, remove: false);
-                      }
-                    },
-                    child: Text(L10n.of(context).addNewLabel),
+                      if (app.localMode)
+                        CupertinoButton(
+                          onPressed: () async {
+                            final title = await _askLabelTitle(sheetContext);
+                            if (title == null || !sheetContext.mounted) return;
+                            created = Label(
+                                id: -DateTime.now().millisecondsSinceEpoch,
+                                title: title,
+                                color: '#AAAAAA');
+                            Navigator.of(sheetContext).pop();
+                          },
+                          child: Text(L10n.of(context).addNewLabel),
+                        ),
+                    ],
                   ),
+                ),
               ],
             ),
           ),
-          cancelButton: CupertinoActionSheetAction(
-            onPressed: () => Navigator.of(sheetContext).pop(),
-            isDefaultAction: true,
-            child: Text(L10n.of(context).cancel),
-          ),
-        );
-      },
+        ),
+      ),
     );
+    if (!mounted) return;
+    for (final l in _allLabels) {
+      if (before.contains(l.id) != selected.contains(l.id)) {
+        await _toggleLabel(l, remove: before.contains(l.id));
+        if (!mounted) return;
+      }
+    }
+    if (created != null) await _toggleLabel(created!, remove: false);
+  }
+
+  Future<String?> _askLabelTitle(BuildContext ctx) async {
+    final ctrl = TextEditingController();
+    final ok = await showCupertinoDialog<bool>(
+      context: ctx,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(L10n.of(context).newLabel),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: CupertinoTextField(
+              controller: ctrl,
+              placeholder: L10n.of(context).title,
+              autofocus: true),
+        ),
+        actions: [
+          CupertinoDialogAction(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(L10n.of(context).cancel)),
+          CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(L10n.of(context).create)),
+        ],
+      ),
+    );
+    final title = ctrl.text.trim();
+    return ok == true && title.isNotEmpty ? title : null;
   }
 
   Future<void> _toggleLabel(Label label, {required bool remove}) async {
@@ -3011,23 +2555,12 @@ class _CardDetailPageState extends State<CardDetailPage> {
     final current = List<Label>.from(_card!.labels);
     final next = remove
         ? current.where((l) => l.id != label.id).toList()
-        : (current..removeWhere((l) => l.id == label.id))
-      ..add(label);
+        : [...current.where((l) => l.id != label.id), label];
     // Optimistic local update
     setState(() {
       _saving = true;
       _labelsDirty = true;
-      _card = CardItem(
-        id: _card!.id,
-        title: _card!.title,
-        description: _card!.description,
-        due: _card!.due,
-        done: _card!.done,
-        archived: _card!.archived,
-        labels: next,
-        assignees: _card!.assignees,
-        order: _card!.order,
-      );
+      _card = _card!.copyWith(labels: next);
     });
     // push to app state immediately for board list consistency
     final app = context.read<AppState>();
@@ -3071,24 +2604,13 @@ class _CardDetailPageState extends State<CardDetailPage> {
       // Fallback via updateCard labels field
       final labelIds = next.map((e) => e.id).toList();
       try {
-        await _savePatch({'labels': labelIds}, optimistic: true);
-        ok = true;
+        ok = await _savePatch({'labels': labelIds});
       } catch (_) {}
     }
     if (!ok) {
       // Revert on failure
       setState(() {
-        _card = CardItem(
-          id: _card!.id,
-          title: _card!.title,
-          description: _card!.description,
-          due: _card!.due,
-          done: _card!.done,
-          archived: _card!.archived,
-          labels: current,
-          assignees: _card!.assignees,
-          order: _card!.order,
-        );
+        _card = _card!.copyWith(labels: current);
         _labelsDirty = false;
       });
     }
@@ -3392,20 +2914,9 @@ class _CardDetailPageState extends State<CardDetailPage> {
     final current = List<UserRef>.from(_card!.assignees);
     final next = remove
         ? current.where((u) => u.id != userRef.id).toList()
-        : (current..removeWhere((u) => u.id == userRef.id))
-      ..add(userRef);
+        : [...current.where((u) => u.id != userRef.id), userRef];
     setState(() {
-      _card = CardItem(
-        id: _card!.id,
-        title: _card!.title,
-        description: _card!.description,
-        due: _card!.due,
-        done: _card!.done,
-        archived: _card!.archived,
-        labels: _card!.labels,
-        assignees: next,
-        order: _card!.order,
-      );
+      _card = _card!.copyWith(assignees: next);
     });
     final bId2 = widget.boardId ?? app.activeBoard?.id;
     final sId2 = _currentStackId ?? widget.stackId;
@@ -3439,8 +2950,7 @@ class _CardDetailPageState extends State<CardDetailPage> {
         // Try updateCard with assignedUsers list
         final ids = next.map((u) => u.id).toList();
         try {
-          await _savePatch({'assignedUsers': ids}, optimistic: true);
-          ok = true;
+          ok = await _savePatch({'assignedUsers': ids});
         } catch (e) {
           err = e.toString();
         }
@@ -3490,17 +3000,7 @@ class _CardDetailPageState extends State<CardDetailPage> {
         // revert
         setState(() {
           _assigneesHide.remove(idLower); // show back if operation failed
-          _card = CardItem(
-            id: _card!.id,
-            title: _card!.title,
-            description: _card!.description,
-            due: _card!.due,
-            done: _card!.done,
-            archived: _card!.archived,
-            labels: _card!.labels,
-            assignees: current,
-            order: _card!.order,
-          );
+          _card = _card!.copyWith(assignees: current);
         });
         if (bId2 != null && sId2 != null) {
           app.updateLocalCard(
@@ -3512,8 +3012,8 @@ class _CardDetailPageState extends State<CardDetailPage> {
         // show friendly error if user not part of board
         final msg = (err != null &&
                 err!.toLowerCase().contains('not part of the board'))
-            ? 'Benutzer ist kein Mitglied dieses Boards.'
-            : 'Zuweisung fehlgeschlagen.';
+            ? L10n.of(context).assignNotMember
+            : L10n.of(context).assignFailed;
         // non-blocking info dialog
         // ignore if context is not mounted
         if (mounted) {
@@ -3544,8 +3044,12 @@ class _CardDetailPageState extends State<CardDetailPage> {
 
   @override
   void dispose() {
+    _saveDebounce?.cancel();
+    // Zurück innerhalb der 0,8 s nach dem Tippen: Rest noch speichern.
+    // Als Microtask, weil dispose() mitten im Frame läuft.
+    final pending = _pendingTextPatch();
+    if (pending.isNotEmpty) Future.microtask(() => _savePatch(pending));
     _commentCtrl.dispose();
-    _descDebounce?.cancel();
     _mentionDebounce?.cancel();
     _descFocus.dispose();
     _titleCtrl.dispose();
@@ -3882,21 +3386,11 @@ class _CommentTileInline extends StatelessWidget {
 
 class _LabelPill extends StatelessWidget {
   final Label label;
-  final VoidCallback onRemove;
-  const _LabelPill({required this.label, required this.onRemove});
+  const _LabelPill({required this.label});
 
   @override
   Widget build(BuildContext context) {
-    Color bg = CupertinoColors.systemGrey4;
-    // best-effort parse
-    String s = label.color.trim();
-    if (s.isNotEmpty) {
-      if (s.startsWith('#')) s = s.substring(1);
-      if (s.length == 3) s = s.split('').map((c) => '$c$c').join();
-      if (s.length == 6) s = 'FF$s';
-      final val = int.tryParse(s, radix: 16);
-      if (val != null) bg = Color(val);
-    }
+    final bg = _labelColor(label);
     final textColor = _bestTextColor(bg);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -3904,22 +3398,25 @@ class _LabelPill extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label.title.isEmpty ? 'Label' : label.title,
-              style: TextStyle(
-                  color: textColor, fontSize: 12, fontWeight: FontWeight.w600)),
-          const SizedBox(width: 6),
-          GestureDetector(
-            onTap: onRemove,
-            child: Icon(CupertinoIcons.clear_circled_solid,
-                size: 16, color: textColor.withOpacity(0.8)),
-          ),
-        ],
-      ),
+      child: Text(label.title.isEmpty ? 'Label' : label.title,
+          style: TextStyle(
+              color: textColor, fontSize: 12, fontWeight: FontWeight.w600)),
     );
   }
+}
+
+Color _labelColor(Label label) {
+  Color bg = CupertinoColors.systemGrey4;
+  // best-effort parse
+  String s = label.color.trim();
+  if (s.isNotEmpty) {
+    if (s.startsWith('#')) s = s.substring(1);
+    if (s.length == 3) s = s.split('').map((c) => '$c$c').join();
+    if (s.length == 6) s = 'FF$s';
+    final val = int.tryParse(s, radix: 16);
+    if (val != null) bg = Color(val);
+  }
+  return bg;
 }
 
 Color _bestTextColor(Color bg) {
@@ -3929,48 +3426,53 @@ Color _bestTextColor(Color bg) {
   double lum(double c) =>
       c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
   final L = 0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b);
-  return L > 0.5 ? CupertinoColors.black : CupertinoColors.white;
+  return L > 0.179 ? CupertinoColors.black : CupertinoColors.white;
 }
 
-class _FieldRow extends StatelessWidget {
+class _PropertyRow extends StatelessWidget {
+  final IconData icon;
   final String label;
-  final String value;
-  final VoidCallback? onTap;
+  final Widget? value;
   final Widget? trailing;
-  const _FieldRow(
-      {required this.label, required this.value, this.onTap, this.trailing});
+  final VoidCallback onTap;
+  final bool last;
+  const _PropertyRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.value,
+    this.trailing,
+    this.last = false,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: CupertinoColors.separator)),
-        ),
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        decoration: last
+            ? null
+            : BoxDecoration(
+                border: Border(
+                    bottom: BorderSide(
+                        color: CupertinoColors.separator.resolveFrom(context),
+                        width: DT.dividerThin))),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
+            Icon(icon, size: 20, color: muted),
+            const SizedBox(width: 10),
+            Text(label, style: TextStyle(color: muted)),
+            const SizedBox(width: 16),
             Expanded(
-              child: Text(
-                label,
-                style: TextStyle(
-                    color: CupertinoColors.secondaryLabel.resolveFrom(context)),
-              ),
+              child: Align(
+                  alignment: Alignment.centerRight,
+                  child: value ?? const SizedBox.shrink()),
             ),
-            if (trailing != null) ...[
-              const SizedBox(width: 6),
-              trailing!,
-            ],
-            Flexible(
-              child: Text(
-                value,
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                    color: CupertinoColors.label.resolveFrom(context)),
-              ),
-            ),
+            if (trailing != null) trailing!,
           ],
         ),
       ),
@@ -3998,48 +3500,6 @@ class _SectionHeader extends StatelessWidget {
                     color: CupertinoColors.secondaryLabel
                         .resolveFrom(context)))),
         if (trailing != null) trailing!,
-      ],
-    );
-  }
-}
-
-class _SavingIndicator extends StatelessWidget {
-  final bool visible;
-  const _SavingIndicator({required this.visible});
-
-  @override
-  Widget build(BuildContext context) {
-    if (!visible) return const SizedBox.shrink();
-    return const CupertinoActivityIndicator(radius: 8);
-  }
-}
-
-class _StatusRow extends StatelessWidget {
-  final String label;
-  final bool isDone;
-  final ValueChanged<bool> onChanged;
-  final String markDoneLabel;
-  final String markUndoneLabel;
-  const _StatusRow({
-    required this.label,
-    required this.isDone,
-    required this.onChanged,
-    required this.markDoneLabel,
-    required this.markUndoneLabel,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final textColor = CupertinoColors.label.resolveFrom(context);
-    return Row(
-      children: [
-        Expanded(
-            child: Text(label,
-                style: const TextStyle(fontWeight: FontWeight.w600))),
-        Text(isDone ? markUndoneLabel : markDoneLabel,
-            style: TextStyle(color: textColor)),
-        const SizedBox(width: 8),
-        CupertinoSwitch(value: isDone, onChanged: onChanged),
       ],
     );
   }

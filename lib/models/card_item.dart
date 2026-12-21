@@ -20,6 +20,34 @@ class CardItem {
 
   const CardItem({required this.id, required this.title, this.description, this.due, this.done, this.archived = false, this.labels = const [], this.assignees = const [], this.order, this.lastModified, this.lastEditor});
 
+  /// Kopie mit einzelnen geänderten Feldern. `clearDue`/`clearDone` setzen
+  /// das jeweilige Datum auf null (ein null-Argument heißt „unverändert").
+  CardItem copyWith({
+    String? title,
+    String? description,
+    DateTime? due,
+    bool clearDue = false,
+    DateTime? done,
+    bool clearDone = false,
+    bool? archived,
+    List<Label>? labels,
+    List<UserRef>? assignees,
+  }) {
+    return CardItem(
+      id: id,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      due: clearDue ? null : (due ?? this.due),
+      done: clearDone ? null : (done ?? this.done),
+      archived: archived ?? this.archived,
+      labels: labels ?? this.labels,
+      assignees: assignees ?? this.assignees,
+      order: order,
+      lastModified: lastModified,
+      lastEditor: lastEditor,
+    );
+  }
+
   factory CardItem.fromJson(Map<String, dynamic> json) {
     DateTime? due;
     final rawDue = json['duedate'] ?? json['due'] ?? json['duedateAt'] ?? json['duedateTimestamp'];

@@ -4,21 +4,24 @@ import 'package:url_launcher/url_launcher.dart';
 import '../l10n/app_localizations.dart';
 import 'package:markdown/markdown.dart' as md;
 
+/// Beschreibung einer Karte: lesen, Aufgaben abhaken, per Tipp bearbeiten.
+///
+/// Gelesen wird nur der Text. Sobald das Feld den Fokus hat, erscheint eine
+/// Formatleiste über der Tastatur. Gespeichert wird vom Aufrufer über den
+/// [controller].
 class MarkdownEditor extends StatefulWidget {
   final TextEditingController controller;
-  final String? placeholder;
-  final ValueChanged<String>? onSubmitted;
-  final FocusNode? focusNode;
-  final bool initialPreview;
-  final Future<void> Function()? onSave;
+  final FocusNode focusNode;
+  final String title;
+  final String placeholder;
+  final bool saving;
   const MarkdownEditor({
     super.key,
     required this.controller,
-    this.placeholder,
-    this.onSubmitted,
-    this.focusNode,
-    this.initialPreview = true,
-    this.onSave,
+    required this.focusNode,
+    required this.title,
+    required this.placeholder,
+    this.saving = false,
   });
 
   @override
@@ -26,18 +29,43 @@ class MarkdownEditor extends StatefulWidget {
 }
 
 class _MarkdownEditorState extends State<MarkdownEditor> {
-  late bool _preview;
+  bool _editing = false;
+  // Solange das „Aa"-Menü offen ist, verliert das Feld kurz den Fokus —
+  // das darf die Bearbeitung nicht beenden.
+  bool _menuOpen = false;
+  final _bar = OverlayPortalController();
   // Letzter bekannter Text — für die Enter-Erkennung in _handleTextChanged.
-  // Wird nur über onChanged aktuell gehalten; programmatische Änderungen
-  // (Templates, Toolbar) verpassen höchstens ein Event und heilen sich
-  // beim nächsten Tastendruck selbst.
   String _lastText = '';
 
   @override
   void initState() {
     super.initState();
-    _preview = widget.initialPreview;
+    widget.focusNode.addListener(_onFocusChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocusChanged);
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (!mounted) return;
+    if (widget.focusNode.hasFocus) {
+      _bar.show();
+    } else {
+      _bar.hide();
+      if (!_menuOpen) setState(() => _editing = false);
+    }
+  }
+
+  void _enterEdit() {
     _lastText = widget.controller.text;
+    // Bei jedem Einstieg ans Textende, statt an eine alte Position
+    widget.controller.selection =
+        TextSelection.collapsed(offset: _lastText.length);
+    setState(() => _editing = true);
+    widget.focusNode.requestFocus();
   }
 
   /// Issue #82: Enter in einer Task-/Bullet-Zeile führt die Liste fort.
@@ -98,103 +126,184 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = CupertinoTheme.of(context);
+    final l10n = L10n.of(context);
+    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    final empty = widget.controller.text.trim().isEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Toolbar(
-          onAction: _applyAction,
-          onShowTemplates: _showTemplates,
-          onShowHelp: _showHelp,
-          preview: _preview,
-          onEnterEdit: _enterEdit,
-          onSave: _saveAndExit,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 32),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(widget.title.toUpperCase(),
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                        color: muted)),
+              ),
+              if (widget.saving)
+                Text(l10n.savingLabel,
+                    style: TextStyle(fontSize: 13, color: muted)),
+              if (_editing)
+                CupertinoButton(
+                  padding: const EdgeInsets.only(left: 16),
+                  minimumSize: const Size(44, 32),
+                  onPressed: widget.focusNode.unfocus,
+                  child: Text(l10n.editDone,
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                ),
+            ],
+          ),
         ),
-        const SizedBox(height: 8),
-        if (!_preview)
-          CupertinoTextField(
-            controller: widget.controller,
-            focusNode: widget.focusNode,
-            placeholder:
-                widget.placeholder ?? L10n.of(context).descriptionMarkdown,
-            maxLines: 8,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-            placeholderStyle: TextStyle(
-              color: (CupertinoTheme.of(context).textTheme.textStyle.color ??
-                      CupertinoColors.label)
-                  .withOpacity(0.6),
+        const SizedBox(height: 4),
+        if (_editing)
+          OverlayPortal(
+            controller: _bar,
+            overlayLocation: OverlayChildLocation.rootOverlay,
+            overlayChildBuilder: _buildFormatBar,
+            child: CupertinoTextField(
+              controller: widget.controller,
+              focusNode: widget.focusNode,
+              placeholder: widget.placeholder,
+              minLines: 4,
+              maxLines: null,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: null,
+              padding: EdgeInsets.zero,
+              // Platz für die Formatleiste über der Tastatur
+              scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 80),
+              onChanged: _handleTextChanged,
             ),
-            onChanged: _handleTextChanged,
-            onSubmitted: widget.onSubmitted,
           )
         else
           GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: _enterEdit,
             child: ConstrainedBox(
-              // Begrenzt die Höhe der Beschreibung. Längere Texte werden
-              // intern scrollbar — Anhänge und Kommentare bleiben damit
-              // ohne langes Scrollen erreichbar.
-              constraints: const BoxConstraints(
-                minHeight: 160,
-                maxHeight: 480,
-              ),
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.scaffoldBackgroundColor.withOpacity(0.9),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                      color: CupertinoColors.separator.resolveFrom(context)),
-                ),
-                child: CupertinoScrollbar(
-                  thumbVisibility: false,
-                  child: SingleChildScrollView(
-                    physics: const ClampingScrollPhysics(),
-                    child: _PreviewWithTasks(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: empty
+                  ? Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(widget.placeholder,
+                          style: TextStyle(color: muted)))
+                  : _Preview(
                       text: widget.controller.text,
-                      onToggleTask: (lineIndex) => _toggleTaskAt(lineIndex),
+                      onToggleTask: _toggleTaskAt,
                     ),
-                  ),
-                ),
-              ),
             ),
           ),
       ],
     );
   }
 
-  void _showTemplates() {
-    showCupertinoModalPopup(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: Text(L10n.of(context).formatTemplates),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _insertTaskTemplate();
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(CupertinoIcons.square_list),
-                const SizedBox(width: 8),
-                Text(L10n.of(context).taskList)
-              ],
+  Widget _buildFormatBar(BuildContext context) {
+    final l10n = L10n.of(context);
+    Widget button(IconData icon, String label, _MdAction action) => Expanded(
+          child: CupertinoButton(
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(44, 48),
+            onPressed: () => _applyAction(action),
+            child: Icon(icon, size: 21, semanticLabel: label),
+          ),
+        );
+    // Die Seite selbst kennt die Tastaturhöhe nicht mehr (das Scaffold
+    // verbraucht sie) — deshalb direkt vom Fenster lesen.
+    return MediaQuery.fromView(
+      view: View.of(context),
+      child: Builder(builder: (context) {
+        final mq = MediaQuery.of(context);
+        final keyboard = mq.viewInsets.bottom;
+        return Positioned(
+          left: 0,
+          right: 0,
+          bottom: keyboard,
+          child: TextFieldTapRegion(
+            child: Container(
+              padding: EdgeInsets.only(
+                  left: 8,
+                  right: 8,
+                  bottom: keyboard > 0 ? 0 : mq.padding.bottom),
+              decoration: BoxDecoration(
+                color: CupertinoColors.secondarySystemBackground
+                    .resolveFrom(context),
+                border: Border(
+                    top: BorderSide(
+                        color: CupertinoColors.separator.resolveFrom(context),
+                        width: 0.5)),
+              ),
+              child: Row(
+                children: [
+                  button(CupertinoIcons.checkmark_square, l10n.fmtTask,
+                      _MdAction.task),
+                  button(CupertinoIcons.list_bullet, l10n.fmtBullets,
+                      _MdAction.ul),
+                  button(CupertinoIcons.bold, l10n.fmtBold, _MdAction.bold),
+                  button(
+                      CupertinoIcons.italic, l10n.fmtItalic, _MdAction.italic),
+                  button(CupertinoIcons.link, l10n.fmtLink, _MdAction.link),
+                  Expanded(
+                    child: Semantics(
+                      label: l10n.fmtMore,
+                      excludeSemantics: true,
+                      button: true,
+                      child: CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(44, 48),
+                        onPressed: _showMoreFormats,
+                        child: const Text('Aa'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.of(ctx).pop(),
-          isDefaultAction: true,
-          child: Text(L10n.of(context).cancel),
-        ),
-      ),
+        );
+      }),
     );
   }
 
-  void _showHelp() {
-    showCupertinoModalPopup(
+  Future<void> _showMoreFormats() async {
+    final l10n = L10n.of(context);
+    _menuOpen = true;
+    final selection = widget.controller.selection;
+    final choice = await showCupertinoModalPopup<Object>(
+      context: context,
+      builder: (ctx) {
+        Widget item(String label, Object value) => CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(ctx).pop(value),
+              child: Text(label),
+            );
+        return CupertinoActionSheet(
+          actions: [
+            item(l10n.fmtNumbers, _MdAction.ol),
+            item(l10n.fmtQuote, _MdAction.quote),
+            item(l10n.fmtStrike, _MdAction.strike),
+            item(l10n.fmtCode, _MdAction.code),
+            item(l10n.fmtDetails, _MdAction.details),
+            item(l10n.markdownHelp, 'help'),
+          ],
+          cancelButton: CupertinoActionSheetAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(l10n.cancel),
+          ),
+        );
+      },
+    );
+    if (choice == 'help' && mounted) await _showHelp();
+    _menuOpen = false;
+    if (!mounted) return;
+    widget.controller.selection = selection;
+    widget.focusNode.requestFocus();
+    if (choice is _MdAction) _applyAction(choice);
+  }
+
+  Future<void> _showHelp() {
+    return showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: Text(L10n.of(context).markdownHelp),
@@ -229,30 +338,48 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
     );
   }
 
-  void _insertTaskTemplate() {
-    final tpl = '- [ ] Aufgabe 1\n- [ ] Aufgabe 2\n- [x] Erledigt';
+  /// Zeilenformate ohne Markierung wirken auf die aktuelle Zeile: Marker
+  /// davor setzen, vorhandenen gleichen Marker entfernen, anderen ersetzen.
+  /// Liefert false, wenn die Zeile leer ist (dann Platzhalter einfügen).
+  bool _toggleLinePrefix(String prefix) {
     final text = widget.controller.text;
     final sel = widget.controller.selection;
-    if (sel.isValid) {
-      final before = text.substring(0, sel.start);
-      final after = text.substring(sel.end);
-      final newText = before + tpl + after;
-      final newOffset = (before + tpl).length;
-      widget.controller.value = TextEditingValue(
-          text: newText, selection: TextSelection.collapsed(offset: newOffset));
-    } else {
-      widget.controller.text =
-          (text.isEmpty ? tpl : (text.trimRight() + '\n\n' + tpl));
-      widget.controller.selection =
-          TextSelection.collapsed(offset: widget.controller.text.length);
-    }
-    if (mounted)
-      setState(() {
-        _preview = false;
-      });
+    if (!sel.isValid || !sel.isCollapsed) return false;
+    final start = sel.start == 0 ? 0 : text.lastIndexOf('\n', sel.start - 1) + 1;
+    final nl = text.indexOf('\n', sel.start);
+    final line = text.substring(start, nl < 0 ? text.length : nl);
+    if (line.trim().isEmpty) return false;
+    final m = RegExp(r'^(\s*)([-*+] \[[ xX]\] |[-*+] |\d+\. |> )?')
+        .firstMatch(line)!;
+    final old = m.group(2) ?? '';
+    final same = prefix == '- [ ] '
+        ? old.contains('[')
+        : prefix == '1. '
+            ? RegExp(r'^\d').hasMatch(old)
+            : old == prefix;
+    final from = start + m.group(1)!.length;
+    final replacement = same ? '' : prefix;
+    final newText = text.replaceRange(from, from + old.length, replacement);
+    final offset = (sel.start + replacement.length - old.length)
+        .clamp(from, newText.length)
+        .toInt();
+    widget.controller.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection.collapsed(offset: offset),
+    );
+    _lastText = newText;
+    return true;
   }
 
   void _applyAction(_MdAction a) {
+    const linePrefixes = {
+      _MdAction.ul: '- ',
+      _MdAction.ol: '1. ',
+      _MdAction.task: '- [ ] ',
+      _MdAction.quote: '> ',
+    };
+    final linePrefix = linePrefixes[a];
+    if (linePrefix != null && _toggleLinePrefix(linePrefix)) return;
     final text = widget.controller.text;
     final sel = widget.controller.selection;
     final hasSel = sel.isValid && sel.start >= 0 && sel.end >= sel.start;
@@ -410,10 +537,11 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
       text: newText,
       selection: newSelection,
     );
+    _lastText = newText;
   }
 
   void _toggleTaskAt(int lineIndex) {
-    final lines = widget.controller.text.split('\n');
+    final lines = widget.controller.text.replaceAll('\r', '').split('\n');
     if (lineIndex < 0 || lineIndex >= lines.length) return;
     final line = lines[lineIndex];
     final re = RegExp(r'^(\s*)[-*+] \[( |x|X)\] (.*)$');
@@ -431,62 +559,86 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
     );
     if (mounted) setState(() {});
   }
-
-  void _enterEdit() {
-    setState(() => _preview = false);
-    widget.focusNode?.requestFocus();
-  }
-
-  Future<void> _saveAndExit() async {
-    if (widget.onSave != null) {
-      await widget.onSave!.call();
-    } else {
-      widget.onSubmitted?.call(widget.controller.text);
-    }
-    if (mounted) {
-      setState(() => _preview = true);
-    }
-  }
 }
 
-class _PreviewWithTasks extends StatelessWidget {
+class _Preview extends StatelessWidget {
   final String text;
   final ValueChanged<int> onToggleTask;
-  const _PreviewWithTasks({required this.text, required this.onToggleTask});
+  const _Preview({required this.text, required this.onToggleTask});
+
+  static final _taskRe = RegExp(r'^(\s*)[-*+] \[( |x|X)\] (.*)$');
+  // Platzhalterzeile für eine Aufgabe (Steuerzeichen kommt in Texten nicht
+  // vor). So bleibt die Aufgabe an ihrer Stelle, auch in Aufklappbereichen.
+  static final _taskMarkRe = RegExp(r'^\s*\u0001(\d+)\s*$');
 
   @override
   Widget build(BuildContext context) {
-    final lines = text.split('\n');
-    final taskLineIndices = <int>[];
-    final taskRe = RegExp(r'^(\s*)[-*+] \[( |x|X)\] (.*)$');
+    final lines = text.replaceAll('\r', '').split('\n');
+    var total = 0;
+    var done = 0;
+    var inCode = false;
+    final marked = <String>[];
     for (int i = 0; i < lines.length; i++) {
-      if (taskRe.hasMatch(lines[i])) taskLineIndices.add(i);
+      if (lines[i].trimLeft().startsWith('```')) inCode = !inCode;
+      final m = inCode ? null : _taskRe.firstMatch(lines[i]);
+      if (m == null) {
+        marked.add(lines[i]);
+        continue;
+      }
+      total++;
+      if (m.group(2) != ' ') done++;
+      marked.add('\u0001$i');
     }
-    // Build markdown data with checkboxes stripped to avoid duplicate boxes
-    String mdData = _withSoftBreaks(
-      text
-          .replaceAllMapped(
-              taskRe, (m) => '${m.group(1) ?? ''}- ${m.group(3) ?? ''}')
-          .trimRight(),
-    );
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (taskLineIndices.isNotEmpty) ...[
-          Column(
-            children: [
-              for (final idx in taskLineIndices)
-                _TaskRow(line: lines[idx], onTap: () => onToggleTask(idx)),
-              const SizedBox(height: 8),
-              Container(height: 1, color: CupertinoColors.separator),
-              const SizedBox(height: 8),
-            ],
+        ..._buildSegments(context, _withSoftBreaks(marked.join('\n')), lines),
+        if (total > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(L10n.of(context).tasksProgress(done, total),
+                style: TextStyle(
+                    fontSize: 13,
+                    color:
+                        CupertinoColors.secondaryLabel.resolveFrom(context))),
           ),
-        ],
-        ..._buildSegments(context, mdData),
       ],
     );
+  }
+
+  /// Rendert Markdown und setzt an den Platzhaltern die Aufgabenzeilen ein.
+  List<Widget> _mdBlocks(
+      BuildContext context, String data, List<String> lines) {
+    final out = <Widget>[];
+    final buffer = <String>[];
+    void flush() {
+      final body = buffer.join('\n').trim();
+      buffer.clear();
+      if (body.isEmpty) return;
+      if (out.isNotEmpty) out.add(const SizedBox(height: 8));
+      out.add(_mdBody(context, body));
+      out.add(const SizedBox(height: 8));
+    }
+
+    for (final line in data.split('\n')) {
+      final m = _taskMarkRe.firstMatch(line);
+      if (m == null) {
+        buffer.add(line);
+        continue;
+      }
+      flush();
+      final index = int.parse(m.group(1)!);
+      final task = _taskRe.firstMatch(lines[index])!;
+      out.add(_TaskRow(
+        indent: task.group(1)!.replaceAll('\t', '  ').length,
+        checked: task.group(2) != ' ',
+        label: task.group(3)!,
+        onTap: () => onToggleTask(index),
+      ));
+    }
+    flush();
+    if (out.isNotEmpty && out.last is SizedBox) out.removeLast();
+    return out;
   }
 
   // Nextcloud Deck unterstützt <details>/<summary> in Beschreibungen.
@@ -505,18 +657,19 @@ class _PreviewWithTasks extends StatelessWidget {
   static final _summaryRe = RegExp(r'<summary\b[^>]*>(.*?)</summary\s*>',
       caseSensitive: false, dotAll: true);
 
-  List<Widget> _buildSegments(BuildContext context, String data) {
+  List<Widget> _buildSegments(
+      BuildContext context, String data, List<String> lines) {
     final widgets = <Widget>[];
     int pos = 0;
     while (pos < data.length) {
       final m = _detailsOpenRe.firstMatch(data.substring(pos));
       if (m == null) {
         final tail = data.substring(pos).trim();
-        if (tail.isNotEmpty) widgets.add(_mdBody(context, tail));
+        if (tail.isNotEmpty) widgets.addAll(_mdBlocks(context, tail, lines));
         break;
       }
       final head = data.substring(pos, pos + m.start).trim();
-      if (head.isNotEmpty) widgets.add(_mdBody(context, head));
+      if (head.isNotEmpty) widgets.addAll(_mdBlocks(context, head, lines));
       final initiallyOpen = (m.group(1) ?? '').toLowerCase().contains('open');
       // Zugehöriges </details> suchen — verschachtelte Blöcke mitzählen.
       int depth = 1;
@@ -553,7 +706,7 @@ class _PreviewWithTasks extends StatelessWidget {
         final fallback =
             (summary.isEmpty ? '' : '**$summary**\n\n') + rest.trim();
         if (fallback.trim().isNotEmpty) {
-          widgets.add(_mdBody(context, fallback));
+          widgets.addAll(_mdBlocks(context, fallback, lines));
         }
         break;
       }
@@ -570,7 +723,7 @@ class _PreviewWithTasks extends StatelessWidget {
         initiallyOpen: initiallyOpen,
         contentBuilder: (ctx) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: _buildSegments(ctx, innerTrimmed),
+          children: _buildSegments(ctx, innerTrimmed, lines),
         ),
       ));
       pos = afterClose;
@@ -597,18 +750,6 @@ class _PreviewWithTasks extends StatelessWidget {
     );
   }
 
-  Future<void> _openMarkdownLink(String? href) async {
-    final raw = href?.trim();
-    if (raw == null || raw.isEmpty) return;
-    final uri = Uri.tryParse(raw);
-    if (uri == null) return;
-    final scheme = uri.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https' && scheme != 'mailto') return;
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {}
-  }
-
   String _withSoftBreaks(String input) {
     final lines = input.split('\n');
     final out = <String>[];
@@ -631,158 +772,74 @@ class _PreviewWithTasks extends StatelessWidget {
 }
 
 class _TaskRow extends StatelessWidget {
-  final String line;
+  final int indent;
+  final bool checked;
+  final String label;
   final VoidCallback onTap;
-  const _TaskRow({required this.line, required this.onTap});
+  const _TaskRow({
+    required this.indent,
+    required this.checked,
+    required this.label,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final m = RegExp(r'^(\s*)[-*+] \[( |x|X)\] (.*)$').firstMatch(line);
-    final checked = (m?.group(2) ?? ' ').trim().toLowerCase() == 'x';
-    final text = m?.group(3) ?? line;
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          children: [
-            Icon(
-              checked
-                  ? CupertinoIcons.check_mark_circled_solid
-                  : CupertinoIcons.circle,
-              size: 20,
-              color: checked
-                  ? CupertinoColors.activeGreen
-                  : CupertinoColors.inactiveGray,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                text,
-                style: TextStyle(
-                  decoration: checked
-                      ? TextDecoration.lineThrough
-                      : TextDecoration.none,
+    final base = CupertinoTheme.of(context).textTheme.textStyle;
+    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    return Semantics(
+      checked: checked,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: EdgeInsets.only(left: indent * 8.0, top: 10, bottom: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                checked
+                    ? CupertinoIcons.check_mark_circled_solid
+                    : CupertinoIcons.circle,
+                size: 22,
+                color: checked ? CupertinoTheme.of(context).primaryColor : muted,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: MarkdownBody(
+                  data: label,
+                  extensionSet: md.ExtensionSet.gitHubFlavored,
+                  onTapLink: (text, href, title) => _openMarkdownLink(href),
+                  styleSheet: MarkdownStyleSheet(
+                    p: checked
+                        ? base.copyWith(
+                            color: muted,
+                            decoration: TextDecoration.lineThrough)
+                        : base,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-enum _MdAction { bold, italic, strike, code, link, ul, ol, task, quote, details }
-
-class _Toolbar extends StatelessWidget {
-  final void Function(_MdAction) onAction;
-  final VoidCallback onShowTemplates;
-  final VoidCallback? onShowHelp;
-  final bool preview;
-  final VoidCallback onEnterEdit;
-  final VoidCallback onSave;
-  const _Toolbar(
-      {required this.onAction,
-      required this.onShowTemplates,
-      this.onShowHelp,
-      required this.preview,
-      required this.onEnterEdit,
-      required this.onSave});
-
-  @override
-  Widget build(BuildContext context) {
-    // Zwei-Reihen-Layout: alle Format-Tools sofort sichtbar, nichts mehr
-    // im horizontalen Scroll versteckt.
-    // Reihe 1: Inline-Formatierung (Bold/Italic/Strike/Code/Link)
-    // Reihe 2: Block-/Listen-Formatierung (Bullet/Numbered/Task/Quote/Help)
-    final inlineItems = <Widget>[
-      _icon(CupertinoIcons.bold, () => onAction(_MdAction.bold)),
-      _icon(CupertinoIcons.italic, () => onAction(_MdAction.italic)),
-      _txt('S', () => onAction(_MdAction.strike)),
-      _txt('`', () => onAction(_MdAction.code)),
-      _icon(CupertinoIcons.link, () => onAction(_MdAction.link)),
-    ];
-    final blockItems = <Widget>[
-      _icon(CupertinoIcons.list_bullet, () => onAction(_MdAction.ul)),
-      _icon(CupertinoIcons.list_number, () => onAction(_MdAction.ol)),
-      _icon(CupertinoIcons.checkmark_square, () => onAction(_MdAction.task)),
-      _icon(CupertinoIcons.quote_bubble, () => onAction(_MdAction.quote)),
-      _icon(CupertinoIcons.chevron_down_square,
-          () => onAction(_MdAction.details)),
-      if (onShowHelp != null) _icon(CupertinoIcons.question, onShowHelp!),
-    ];
-
-    final editSaveButton = CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-      onPressed: preview ? onEnterEdit : onSave,
-      child: Icon(
-        preview
-            ? CupertinoIcons.pencil_circle_fill
-            : CupertinoIcons.check_mark_circled_solid,
-        size: 26,
-      ),
-    );
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: CupertinoColors.separator)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // Linke Spalte: zwei Reihen Format-Tools
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: inlineItems
-                      .map((w) => Expanded(child: Center(child: w)))
-                      .toList(),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: blockItems
-                      .map((w) => Expanded(child: Center(child: w)))
-                      .toList(),
-                ),
-              ],
-            ),
-          ),
-          // Rechte Spalte: Edit/Save in voller Höhe
-          editSaveButton,
-        ],
-      ),
-    );
-  }
-
-  Widget _txt(String label, VoidCallback onPressed) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: CupertinoButton(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        onPressed: onPressed,
-        child: Text(label),
-      ),
-    );
-  }
-
-  Widget _icon(IconData icon, VoidCallback onPressed) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: CupertinoButton(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        onPressed: onPressed,
-        child: Icon(icon, size: 20),
-      ),
-    );
-  }
+Future<void> _openMarkdownLink(String? href) async {
+  final raw = href?.trim();
+  if (raw == null || raw.isEmpty) return;
+  final uri = Uri.tryParse(raw);
+  if (uri == null) return;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https' && scheme != 'mailto') return;
+  try {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {}
 }
+
+enum _MdAction { bold, italic, strike, code, link, ul, ol, task, quote, details }
 
 /// Aufklappbares Panel für <details>/<summary>-Bereiche in der
 /// Markdown-Vorschau — Pendant zum nativen HTML-Element der Deck-Web-UI.

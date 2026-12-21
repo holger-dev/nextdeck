@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
+import '../utils/json_decode.dart';
 import 'sync_service.dart';
 
 class SyncServiceImpl implements SyncService {
@@ -164,7 +165,7 @@ class SyncServiceImpl implements SyncService {
         return;
       }
       
-      final boardsData = jsonDecode(boardsResponse.body) as List;
+      final boardsData = (await decodeJson(boardsResponse.body)) as List;
       final boards = <Map<String, dynamic>>[];
       // Boards, deren Karten nicht im details=true-Response stecken und
       // die einen separaten Stacks-Call brauchen — werden NACH der
@@ -338,7 +339,7 @@ class SyncServiceImpl implements SyncService {
         return false;
       }
       
-      final stacksWithCards = jsonDecode(stacksResponse.body) as List;
+      final stacksWithCards = (await decodeJson(stacksResponse.body)) as List;
       final stacks = <Map<String, dynamic>>[];
       final columns = <Map<String, dynamic>>[];
       

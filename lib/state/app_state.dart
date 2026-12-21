@@ -51,7 +51,6 @@ class AppState extends ChangeNotifier {
   bool _showDescriptionText = true;
   bool _overviewShowBoardInfo = true; // show board stats in overview
   String _boardBandMode = 'nextcloud'; // nextcloud | hidden
-  String? _localeCode; // 'de' | 'en' | 'es' | null for system
   bool _isSyncing = false;
   String? _baseUrl;
   String? _username;
@@ -73,8 +72,6 @@ class AppState extends ChangeNotifier {
     'EF6C00',
   ];
   int _startupTabIndex = 1; // 0=Upcoming,1=Board,2=Overview
-  bool _upcomingSingleColumn =
-      false; // user setting: show Upcoming as single list
   bool _upcomingAssignedOnly =
       false; // user setting: show only my assigned cards
   bool _boardArchivedOnly =
@@ -118,11 +115,9 @@ class AppState extends ChangeNotifier {
   bool get showDescriptionText => _showDescriptionText;
   bool get overviewShowBoardInfo => _overviewShowBoardInfo;
   String get boardBandMode => _boardBandMode;
-  String? get localeCode => _localeCode;
   bool get isSyncing => _isSyncing;
   bool get isWarming => _isWarming;
   int get startupTabIndex => _startupTabIndex;
-  bool get upcomingSingleColumn => _upcomingSingleColumn;
   bool get upcomingAssignedOnly => _upcomingAssignedOnly;
   bool get boardArchivedOnly => _boardArchivedOnly;
   bool get dueNotificationsEnabled => _dueNotificationsEnabled;
@@ -269,7 +264,6 @@ class AppState extends ChangeNotifier {
     _smartColors = kc['smartColors'] != '0';
     _cardColorsFromLabels = kc['card_colors_from_labels'] != '0';
     _showDescriptionText = kc['showDescriptionText'] != '0';
-    _upcomingSingleColumn = kc['up_single'] == '1';
     _upcomingAssignedOnly = kc['up_assigned_only'] == '1';
     _boardArchivedOnly = kc['board_archived_only'] == '1';
     _overviewShowBoardInfo = kc['overview_board_info'] != '0';
@@ -305,7 +299,8 @@ class AppState extends ChangeNotifier {
       _notificationPollMinutes = pollParsed;
     }
     _localMode = kc['local_mode'] == '1';
-    _localeCode = kc['locale'];
+    // Früherer Sprachschalter: entfernen, damit niemand festhängt
+    if (kc['locale'] != null) unawaited(storage.delete(key: 'locale'));
     _baseUrl = kc['baseUrl'];
     _defaultBoardId = int.tryParse(kc['defaultBoardId'] ?? '');
     final sbm = kc['startup_board_mode'];
@@ -615,7 +610,7 @@ class AppState extends ChangeNotifier {
     if (_localMode || _sync == null) return;
     try {
       await _sync!.ensureBoardFresh(boardId);
-      _hydrateFromCache();
+      _hydrateFromCache(onlyBoardId: boardId);
       // Rebuild Upcoming view after manual board refresh
       _rebuildUpcomingCacheFromMemory();
       notifyListeners();
@@ -892,7 +887,9 @@ class AppState extends ChangeNotifier {
     final next = _resolveDarkMode(brightness);
     if (next != _isDarkMode) {
       _isDarkMode = next;
-      notifyListeners();
+      // Wird während build() aufgerufen → erst nach dem Frame melden.
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => notifyListeners());
     }
   }
 
@@ -933,18 +930,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setLocale(String? code) {
-    // code must be one of 'de','en','es' || null for system
-    if (code != null && code != 'de' && code != 'en' && code != 'es') return;
-    _localeCode = code;
-    if (code == null) {
-      unawaited(storage.delete(key: 'locale'));
-    } else {
-      unawaited(storage.write(key: 'locale', value: code));
-    }
-    // Reschedule to refresh notification language when the locale changes.
-    unawaited(_rescheduleDueNotificationsFromMemory());
-    notifyListeners();
+  /// Sprache, die iOS für die App vorgibt (auch pro App einstellbar).
+  String get _languageCode {
+    final code = WidgetsBinding.instance.platformDispatcher.locale.languageCode
+        .toLowerCase();
+    return const {'de', 'es'}.contains(code) ? code : 'en';
   }
 
   void selectTab(int index) {
@@ -999,7 +989,15 @@ class AppState extends ChangeNotifier {
 
   void _setupLocalBoard() {
     // Build a simple default local board with three columns if missing
-    final existing = _columnsByBoard[localBoardId];
+    var existing = _columnsByBoard[localBoardId];
+    if (existing == null || existing.isEmpty) {
+      // Beim App-Start ist der Speicher leer, die Karten liegen im Cache.
+      final cached = cache.get('columns_$localBoardId');
+      if (cached is List && cached.isNotEmpty) {
+        existing = _parseCachedColumns(cached);
+        _columnsByBoard[localBoardId] = existing;
+      }
+    }
     if (existing == null || existing.isEmpty) {
       final titles = _defaultStackTitlesForLocale();
       final initCols = [
@@ -1084,6 +1082,32 @@ class AppState extends ChangeNotifier {
     if (changedServer) {
       _clearAllServerCaches();
     }
+    notifyListeners();
+  }
+
+  /// Abmelden: Zugangsdaten und alle lokalen Kopien vom Gerät entfernen.
+  /// Auf dem Server ändert sich nichts.
+  Future<void> signOut() async {
+    _stopAutoSync();
+    _sync?.dispose();
+    _sync = null;
+    _baseUrl = null;
+    _username = null;
+    _password = null;
+    _clearAuthFailure();
+    for (final key in const ['password', 'username', 'baseUrl']) {
+      await storage.delete(key: key);
+    }
+    _clearAllServerCaches();
+    _rebuildUpcomingCacheFromMemory();
+    if (Platform.isIOS) {
+      try {
+        await _notifications.cancelAll();
+      } catch (e) {
+        debugPrint('[signOut] cancel notifications: $e');
+      }
+    }
+    unawaited(_updateWidgetData());
     notifyListeners();
   }
 
@@ -2108,11 +2132,7 @@ class AppState extends ChangeNotifier {
   }
 
   List<String> _defaultStackTitlesForLocale() {
-    String code = _localeCode ?? '';
-    if (code.isEmpty) {
-      code = WidgetsBinding.instance.platformDispatcher.locale.languageCode
-          .toLowerCase();
-    }
+    final code = _languageCode;
     if (code == 'de') {
       return const ['To Do', 'In Arbeit', 'Erledigt'];
     }
@@ -2619,12 +2639,6 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setUpcomingSingleColumn(bool value) {
-    _upcomingSingleColumn = value;
-    unawaited(storage.write(key: 'up_single', value: value ? '1' : '0'));
-    notifyListeners();
-  }
-
   void setUpcomingAssignedOnly(bool value) {
     _upcomingAssignedOnly = value;
     unawaited(storage.write(key: 'up_assigned_only', value: value ? '1' : '0'));
@@ -2840,7 +2854,7 @@ class AppState extends ChangeNotifier {
     }
     cache.put('activity_seen_keys', current.toList());
     if (seedOnly || newHits.isEmpty) return;
-    final l10n = L10n(Locale(_localeCode ?? 'en'));
+    final l10n = L10n(Locale(_languageCode));
     for (final hit in newHits.take(5)) {
       await _notifications.showActivityNotification(
         id: hit.cardId * 100 + (hit.type == 'assigned' ? 41 : 42),
@@ -2907,7 +2921,7 @@ class AppState extends ChangeNotifier {
       cards,
       offsets: _dueReminderOffsets(),
       includeOverdue: _dueOverdueEnabled,
-      localeCode: _localeCode,
+      localeCode: _languageCode,
     );
   }
 
@@ -3361,15 +3375,19 @@ class AppState extends ChangeNotifier {
   }
 
   // Server update helper: apply update on server only, NO automatic sync
-  Future<void> updateCardAndRefresh({
+  /// Liefert `true`, wenn der Server die Änderung angenommen hat (oder im
+  /// lokalen Modus kein Server beteiligt ist), sonst `false`.
+  Future<bool> updateCardAndRefresh({
     required int boardId,
     required int stackId,
     required int cardId,
     required Map<String, dynamic> patch,
   }) async {
     if (_localMode)
-      return; // local-only mode: callers already did optimistic update
-    if (_baseUrl == null || _username == null || _password == null) return;
+      return true; // local-only mode: callers already did optimistic update
+    if (_baseUrl == null || _username == null || _password == null)
+      return false;
+    var success = false;
     final effectivePatch = Map<String, dynamic>.from(patch);
     if (!effectivePatch.containsKey('done')) {
       final local = _findCardInBoard(boardId, cardId);
@@ -3377,9 +3395,17 @@ class AppState extends ChangeNotifier {
         effectivePatch['done'] = local!.done!.toUtc().toIso8601String();
       }
     }
+    // Ohne `order` schickt updateCard 999 mit — die Karte rutschte dadurch
+    // bei jeder Änderung ans Listenende.
+    if (!effectivePatch.containsKey('order') &&
+        !effectivePatch.containsKey('stackId')) {
+      final order = _findCardInBoard(boardId, cardId)?.order;
+      if (order != null) effectivePatch['order'] = order;
+    }
     try {
       await api.updateCard(_baseUrl!, _username!, _password!, boardId, stackId,
           cardId, effectivePatch);
+      success = true;
       // Apply successful server response locally to ensure consistency
       final doneValue = () {
         if (!effectivePatch.containsKey('done')) return null;
@@ -3409,7 +3435,7 @@ class AppState extends ChangeNotifier {
         title: patch['title'] as String?,
         description: patch['description'] as String?,
         due: patch['duedate'] != null
-            ? DateTime.parse(patch['duedate'] as String)
+            ? DateTime.parse(patch['duedate'] as String).toLocal()
             : null,
         clearDue: patch.containsKey('duedate') && patch['duedate'] == null,
         done: doneValue,
@@ -3419,12 +3445,13 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       // API call failed, but keep local optimistic update
     }
-    // Rebuild Upcoming view from local data after card changes
-    _rebuildUpcomingCacheFromMemory();
     // NO automatic board sync - user must manually refresh if needed
+    return success;
   }
 
-  void _hydrateFromCache() {
+  /// [onlyBoardId]: nach dem Abgleich eines einzelnen Boards reicht es, dessen
+  /// Karten neu zu lesen.
+  void _hydrateFromCache({int? onlyBoardId}) {
     final rawBoards = cache.get('boards');
     if (rawBoards is List) {
       _boards = rawBoards.whereType<Map>().map((e) {
@@ -3453,6 +3480,7 @@ class AppState extends ChangeNotifier {
           orElse: () => _boards.isEmpty ? Board.empty() : _boards.first);
     }
     for (final b in _boards) {
+      if (onlyBoardId != null && b.id != onlyBoardId) continue;
       final cols = cache.get('columns_${b.id}');
       if (cols is List) {
         final cachedColumns = _parseCachedColumns(cols);
@@ -3669,7 +3697,9 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_baseUrl == null || _username == null || _password == null) return;
+    if (_baseUrl == null || _username == null || _password == null) {
+      throw StateError('not signed in');
+    }
     // Server-first: create on server, then insert returned card immediately, then perform a focused board sync
     _protectStack(boardId, columnId);
     final created = await api.createCard(
@@ -3832,7 +3862,7 @@ class AppState extends ChangeNotifier {
         updated,
         offsets: _dueReminderOffsets(),
         includeOverdue: _dueOverdueEnabled,
-        localeCode: _localeCode,
+        localeCode: _languageCode,
       ));
     }
   }

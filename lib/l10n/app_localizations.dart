@@ -1666,6 +1666,347 @@ class L10n {
       : _isEs
           ? 'Descartar'
           : 'Discard';
+  // 2.7: Kartenansicht
+  String get addDescription => _isDe
+      ? 'Beschreibung hinzufügen'
+      : _isEs
+          ? 'Añadir descripción'
+          : 'Add description';
+  String get editDone => _isDe
+      ? 'Fertig'
+      : _isEs
+          ? 'Listo'
+          : 'Done';
+  String get addValue => _isDe
+      ? 'Hinzufügen'
+      : _isEs
+          ? 'Añadir'
+          : 'Add';
+  String get cardDone => _isDe
+      ? 'Erledigt'
+      : _isEs
+          ? 'Hecho'
+          : 'Done';
+  String get savingLabel => _isDe
+      ? 'Speichert …'
+      : _isEs
+          ? 'Guardando …'
+          : 'Saving …';
+  String get notSaved => _isDe
+      ? 'Nicht gespeichert'
+      : _isEs
+          ? 'No guardado'
+          : 'Not saved';
+  String get retrySave => _isDe
+      ? 'Erneut'
+      : _isEs
+          ? 'Reintentar'
+          : 'Retry';
+  String tasksProgress(int done, int total) => _isDe
+      ? '$done von $total erledigt'
+      : _isEs
+          ? '$done de $total hechas'
+          : '$done of $total done';
+  String get conflictTitle => _isDe
+      ? 'Karte wurde geändert'
+      : _isEs
+          ? 'La tarjeta ha cambiado'
+          : 'Card was changed';
+  String conflictMessage(String who, String when) => _isDe
+      ? '$who hat denselben Text geändert ($when). Welche Fassung soll bleiben?'
+      : _isEs
+          ? '$who cambió el mismo texto ($when). ¿Qué versión se conserva?'
+          : '$who changed the same text ($when). Which version should be kept?';
+  String get conflictLoadLatest => _isDe
+      ? 'Andere Fassung laden'
+      : _isEs
+          ? 'Cargar la otra versión'
+          : 'Load other version';
+  String get conflictOverwrite => _isDe
+      ? 'Meine Fassung behalten'
+      : _isEs
+          ? 'Conservar mi versión'
+          : 'Keep my version';
+  String get deleteCommentTitle => _isDe
+      ? 'Kommentar löschen?'
+      : _isEs
+          ? '¿Eliminar comentario?'
+          : 'Delete comment?';
+  String get fmtMore => _isDe
+      ? 'Weitere Formate'
+      : _isEs
+          ? 'Más formatos'
+          : 'More formats';
+  String get fmtBold => _isDe
+      ? 'Fett'
+      : _isEs
+          ? 'Negrita'
+          : 'Bold';
+  String get fmtItalic => _isDe
+      ? 'Kursiv'
+      : _isEs
+          ? 'Cursiva'
+          : 'Italic';
+  String get fmtStrike => _isDe
+      ? 'Durchgestrichen'
+      : _isEs
+          ? 'Tachado'
+          : 'Strikethrough';
+  String get fmtCode => _isDe
+      ? 'Code'
+      : _isEs
+          ? 'Código'
+          : 'Code';
+  String get fmtLink => _isDe
+      ? 'Link'
+      : _isEs
+          ? 'Enlace'
+          : 'Link';
+  String get fmtBullets => _isDe
+      ? 'Aufzählung'
+      : _isEs
+          ? 'Lista con viñetas'
+          : 'Bulleted list';
+  String get fmtNumbers => _isDe
+      ? 'Nummerierte Liste'
+      : _isEs
+          ? 'Lista numerada'
+          : 'Numbered list';
+  String get fmtTask => _isDe
+      ? 'Aufgabe'
+      : _isEs
+          ? 'Tarea'
+          : 'Task';
+  String get fmtQuote => _isDe
+      ? 'Zitat'
+      : _isEs
+          ? 'Cita'
+          : 'Quote';
+  String get fmtDetails => _isDe
+      ? 'Aufklappbereich'
+      : _isEs
+          ? 'Sección plegable'
+          : 'Collapsible section';
+  String get changeAccount => _isDe
+      ? 'Konto wechseln'
+      : _isEs
+          ? 'Cambiar de cuenta'
+          : 'Switch account';
+  String get signOut => _isDe
+      ? 'Abmelden'
+      : _isEs
+          ? 'Cerrar sesión'
+          : 'Sign out';
+  String get signOutTitle => _isDe
+      ? 'Abmelden?'
+      : _isEs
+          ? '¿Cerrar sesión?'
+          : 'Sign out?';
+  String get signOutMessage => _isDe
+      ? 'Zugangsdaten und lokale Kopien werden von diesem Gerät entfernt. Deine Karten bleiben auf dem Server.'
+      : _isEs
+          ? 'Se eliminan de este dispositivo los datos de acceso y las copias locales. Tus tarjetas permanecen en el servidor.'
+          : 'Your login and local copies are removed from this device. Your cards stay on the server.';
+  String get iosBlocked => _isDe
+      ? 'iOS blockiert Mitteilungen'
+      : _isEs
+          ? 'iOS bloquea las notificaciones'
+          : 'iOS is blocking notifications';
+  String get toSettings => _isDe
+      ? 'Zu Einstellungen'
+      : _isEs
+          ? 'Abrir ajustes'
+          : 'Open settings';
+  String get later2 => _isDe
+      ? 'Später'
+      : _isEs
+          ? 'Más tarde'
+          : 'Later';
+  String get openAction => _isDe
+      ? 'Öffnen'
+      : _isEs
+          ? 'Abrir'
+          : 'Open';
+  String get notifSource => _isDe
+      ? 'Quelle'
+      : _isEs
+          ? 'Fuente'
+          : 'Source';
+  String get notifSourceActivity => _isDe
+      ? 'Aktivitäten'
+      : _isEs
+          ? 'Actividad'
+          : 'Activity';
+  String get notifSourceNotifications => _isDe
+      ? 'Mitteilungen'
+      : _isEs
+          ? 'Notificaciones'
+          : 'Notifications';
+  String get notifSourceBoth => _isDe
+      ? 'Beide'
+      : _isEs
+          ? 'Ambas'
+          : 'Both';
+  String get notifWhich => _isDe
+      ? 'Worüber benachrichtigen?'
+      : _isEs
+          ? '¿Sobre qué notificar?'
+          : 'What to notify about?';
+  String get notifInterval => _isDe
+      ? 'Prüf-Intervall'
+      : _isEs
+          ? 'Intervalo de comprobación'
+          : 'Check interval';
+  String get syncAllBoards => _isDe
+      ? 'Standard für alle Boards'
+      : _isEs
+          ? 'Valor para todos los tableros'
+          : 'Default for all boards';
+  String get syncOtherBoards => _isDe
+      ? 'Weitere Boards'
+      : _isEs
+          ? 'Otros tableros'
+          : 'Other boards';
+  String get offLabel => _isDe
+      ? 'Aus'
+      : _isEs
+          ? 'No'
+          : 'Off';
+  String get defaultLabel => _isDe
+      ? 'Standard'
+      : _isEs
+          ? 'Normal'
+          : 'Default';
+  String get notifSourceHelp => _isDe
+      ? '„Aktivitäten“ funktioniert auch neben der Nextcloud-App. „Mitteilungen“ kann ausbleiben, wenn die Nextcloud-App sie zuerst abholt.'
+      : _isEs
+          ? '«Actividad» también funciona junto a la app de Nextcloud. «Notificaciones» puede fallar si la app de Nextcloud las recoge antes.'
+          : '“Activity” also works alongside the Nextcloud app. “Notifications” can go missing if the Nextcloud app picks them up first.';
+  String get notifIntervalHelp => _isDe
+      ? 'Gilt bei geöffneter App. Im Hintergrund entscheidet iOS, meist alle 15 bis 60 Minuten.'
+      : _isEs
+          ? 'Se aplica con la app abierta. En segundo plano decide iOS, normalmente cada 15 a 60 minutos.'
+          : 'Applies while the app is open. In the background iOS decides, usually every 15 to 60 minutes.';
+  String get syncHelp => _isDe
+      ? 'Wie oft die App Änderungen am geöffneten Board vom Server holt.'
+      : _isEs
+          ? 'Con qué frecuencia la app obtiene del servidor los cambios del tablero abierto.'
+          : 'How often the app fetches changes for the open board from the server.';
+  String get syncOffHelp => _isDe
+      ? 'Bei „Aus“ aktualisierst du selbst: in „Anstehend“ die Liste nach unten ziehen.'
+      : _isEs
+          ? 'Con «No» actualizas tú: desliza hacia abajo la lista en Próximos.'
+          : 'With “Off” you refresh yourself: pull down the list in Upcoming.';
+  String get iosBlockedHelp => _isDe
+      ? 'Bitte erlaube Mitteilungen für Next Deck in den iOS-Einstellungen.'
+      : _isEs
+          ? 'Permite las notificaciones de Next Deck en los Ajustes de iOS.'
+          : 'Please allow notifications for Next Deck in iOS Settings.';
+  String get iosNotifAllowed => _isDe
+      ? 'In iOS erlaubt'
+      : _isEs
+          ? 'Permitidas en iOS'
+          : 'Allowed in iOS';
+  String get fAssigned => _isDe
+      ? 'Karten an mich zugewiesen'
+      : _isEs
+          ? 'Tarjetas asignadas a mí'
+          : 'Cards assigned to me';
+  String get fMention => _isDe
+      ? 'Erwähnungen'
+      : _isEs
+          ? 'Menciones'
+          : 'Mentions';
+  String get fComment => _isDe
+      ? 'Neue Kommentare'
+      : _isEs
+          ? 'Nuevos comentarios'
+          : 'New comments';
+  String get fShare => _isDe
+      ? 'Geteilte Boards und Karten'
+      : _isEs
+          ? 'Tableros y tarjetas compartidos'
+          : 'Shared boards and cards';
+  String get fUpdates => _isDe
+      ? 'Sonstige Deck-Aktivität'
+      : _isEs
+          ? 'Otra actividad de Deck'
+          : 'Other Deck activity';
+  String get syncSection => _isDe
+      ? 'Synchronisation'
+      : _isEs
+          ? 'Sincronización'
+          : 'Sync';
+  String get helpAndInfo => _isDe
+      ? 'Hilfe & Info'
+      : _isEs
+          ? 'Ayuda e información'
+          : 'Help and info';
+  String get advanced => _isDe
+      ? 'Erweitert'
+      : _isEs
+          ? 'Avanzado'
+          : 'Advanced';
+  String get noPreview => _isDe
+      ? 'Keine Vorschau verfügbar'
+      : _isEs
+          ? 'Vista previa no disponible'
+          : 'No preview available';
+  String get assignNotMember => _isDe
+      ? 'Diese Person ist kein Mitglied des Boards.'
+      : _isEs
+          ? 'Esta persona no es miembro del tablero.'
+          : 'This person is not a member of the board.';
+  String get assignFailed => _isDe
+      ? 'Zuweisung fehlgeschlagen'
+      : _isEs
+          ? 'No se pudo asignar'
+          : 'Could not assign';
+  String get showAllCards => _isDe
+      ? 'Alle Karten anzeigen'
+      : _isEs
+          ? 'Mostrar todas las tarjetas'
+          : 'Show all cards';
+  String get nothingUpcoming => _isDe
+      ? 'Nichts offen'
+      : _isEs
+          ? 'Nada pendiente'
+          : 'Nothing open';
+  String get noBoardsYet => _isDe
+      ? 'Noch keine Boards geladen'
+      : _isEs
+          ? 'Aún no hay tableros cargados'
+          : 'No boards loaded yet';
+  String get noSearchResults => _isDe
+      ? 'Keine Treffer'
+      : _isEs
+          ? 'Sin resultados'
+          : 'No results';
+  String get boardMenu => _isDe
+      ? 'Board-Menü'
+      : _isEs
+          ? 'Menú del tablero'
+          : 'Board menu';
+  String get addCard => _isDe
+      ? 'Karte hinzufügen'
+      : _isEs
+          ? 'Añadir tarjeta'
+          : 'Add card';
+  String get createCardFailed => _isDe
+      ? 'Karte konnte nicht erstellt werden. Dein Text ist noch da.'
+      : _isEs
+          ? 'No se pudo crear la tarjeta. Tu texto sigue aquí.'
+          : 'Couldn’t create the card. Your text is still here.';
+  String syncActiveBoard(String title) => _isDe
+      ? 'Geöffnetes Board: $title'
+      : _isEs
+          ? 'Tablero abierto: $title'
+          : 'Open board: $title';
+  String get deckAppMissing => _isDe
+      ? 'Deck-App nicht verfügbar'
+      : _isEs
+          ? 'La app Deck no está disponible'
+          : 'Deck app not available';
 }
 
 class _L10nDelegate extends LocalizationsDelegate<L10n> {

@@ -22,6 +22,13 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  // Netzantworten können eintreffen, wenn die Seite schon geschlossen ist.
+  // Ohne diese Schranke gab das Fehler bei schnellem Zurück.
+  @override
+  void setState(VoidCallback fn) {
+    if (mounted) super.setState(fn);
+  }
+
   late final TextEditingController _url;
   late final TextEditingController _user;
   late final TextEditingController _pass;
@@ -30,6 +37,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _testOk = false;
   // Login Flow v2 (Browser-Anmeldung, 2.6)
   bool _flowActive = false;
+  bool _changeAccount = false;
   int _flowSeq = 0; // erhöht bei Abbruch/Neustart → laufendes Polling endet
   String? _flowLoginUrl;
   // Manueller App-Passwort-Login: für Neu-User eingeklappt (Browser-Login
@@ -47,16 +55,11 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _slashMode = false;
   bool _sectionAccountOpen = true;
   bool _sectionHelpOpen = false;
-  bool _sectionStartupOpen = false;
   bool _sectionNotificationsOpen = false;
   bool _sectionAppearanceOpen = false;
-  bool _sectionLanguageOpen = false;
-  bool _sectionPerformanceOpen = false;
   bool _sectionSyncOpen = false;
+  bool _notifAdvancedOpen = false;
   bool _sectionSyncOtherBoardsOpen = false;
-  bool _sectionLocalOpen = false;
-  bool _sectionDeveloperOpen = false;
-  bool _sectionSupportOpen = false;
   String _stripScheme(String v) {
     var x = v.trim();
     if (x.isEmpty) return x;
@@ -158,15 +161,6 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  @override
-  void reassemble() {
-    super.reassemble();
-    setState(() {
-      _sectionHelpOpen = false;
-      _sectionStartupOpen = false;
-    });
-  }
-
   /// Bereinigt kopierte Browser-URLs: Nextclouds Web-UI zeigt Adressen wie
   /// `…/nextcloud/index.php/apps/dashboard` — alles ab `/index.php`,
   /// `/login` oder `/apps/` gehört NICHT zur Server-Basis und erzeugte
@@ -182,6 +176,37 @@ class _SettingsPageState extends State<SettingsPage> {
       s = s.substring(0, s.length - 1);
     }
     return s;
+  }
+
+  Future<void> _confirmSignOut() async {
+    final app = context.read<AppState>();
+    final l10n = L10n.of(context);
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(l10n.signOutTitle),
+        content: Text(l10n.signOutMessage),
+        actions: [
+          CupertinoDialogAction(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(l10n.cancel)),
+          CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(l10n.signOut)),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await app.signOut();
+    if (!mounted) return;
+    setState(() {
+      _user.clear();
+      _pass.clear();
+      _testMsg = null;
+      _changeAccount = false;
+      _showManualLogin = false;
+    });
   }
 
   Future<void> _saveAndTest() async {
@@ -438,7 +463,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!hasDeck) {
         setState(() {
           _testing = false;
-          _testMsg = l10n.errorMsg('Deck-App nicht verfügbar');
+          _testMsg = l10n.errorMsg(l10n.deckAppMissing);
           _testOk = false;
         });
         return;
@@ -473,6 +498,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ? l10n.loginOkPartial(count, failed)
                   : 'Login OK - $count Boards gefunden, alle Stacks und Karten synchronisiert';
           _testOk = failed == 0;
+          _changeAccount = false;
         });
       } catch (e) {
         if (!mounted) return;
@@ -574,6 +600,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final signedIn = !app.localMode &&
         (app.baseUrl ?? '').isNotEmpty &&
         (app.username ?? '').isNotEmpty;
+    // Angemeldet reicht die Status-Karte. Das Formular kommt nur, wenn man
+    // es braucht.
+    final showLoginForm = !signedIn ||
+        app.authFailed ||
+        _changeAccount ||
+        _testing ||
+        _flowActive;
     return CupertinoPageScaffold(
       backgroundColor: AppTheme.appBackground(app),
       navigationBar: CupertinoNavigationBar(middle: Text(l10n.settingsTitle)),
@@ -587,8 +620,7 @@ class _SettingsPageState extends State<SettingsPage> {
               title: l10n.nextcloudAccess,
               expanded: _sectionAccountOpen,
               isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionAccountOpen = !_sectionAccountOpen),
+              onToggle: () => setState(() => _sectionAccountOpen = !_sectionAccountOpen),
               children: [
                 // Status-Karte: zeigt IMMER den echten, gespeicherten
                 // Zustand (direkt aus AppState, unabhängig von den Feldern).
@@ -606,6 +638,31 @@ class _SettingsPageState extends State<SettingsPage> {
                       : _stripScheme(app.baseUrl!),
                 ),
                 const SizedBox(height: 12),
+                if (signedIn && !showLoginForm)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CupertinoButton(
+                          onPressed: () => setState(() {
+                            _changeAccount = true;
+                            _showManualLogin = false;
+                            _testMsg = null;
+                          }),
+                          child: Text(l10n.changeAccount),
+                        ),
+                      ),
+                      Expanded(
+                        child: CupertinoButton(
+                          onPressed: _confirmSignOut,
+                          child: Text(l10n.signOut,
+                              style: TextStyle(
+                                  color: CupertinoColors.destructiveRed
+                                      .resolveFrom(context))),
+                        ),
+                      ),
+                    ],
+                  ),
+                if (showLoginForm) ...[
                 CupertinoTextField(
                   controller: _url,
                   placeholder: l10n.urlPlaceholder,
@@ -641,8 +698,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 6),
                 Text(
                   l10n.httpsEnforcedInfo,
-                  style: const TextStyle(
-                      color: CupertinoColors.systemGrey, fontSize: 12),
+                  style: _helpStyle(context),
                 ),
                 const SizedBox(height: 12),
                 // 2.6: Login Flow v2 als Hauptweg — Anmeldung auf der
@@ -667,8 +723,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 6),
                 Text(
                   l10n.loginWithBrowserHint,
-                  style: const TextStyle(
-                      color: CupertinoColors.systemGrey, fontSize: 12),
+                  style: _helpStyle(context),
                 ),
                 if (_flowActive)
                   Row(
@@ -735,8 +790,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 6),
                   Text(
                     l10n.appPasswordHint,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12),
+                    style: _helpStyle(context),
                   ),
                   const SizedBox(height: 12),
                   CupertinoButton.filled(
@@ -746,6 +800,12 @@ class _SettingsPageState extends State<SettingsPage> {
                         : Text(l10n.loginAndLoadBoards),
                   ),
                 ],
+                  if (signedIn && _changeAccount && !_testing && !_flowActive)
+                    CupertinoButton(
+                      onPressed: () => setState(() => _changeAccount = false),
+                      child: Text(l10n.cancel),
+                    ),
+                ],
                 if (_testMsg != null) ...[
                   const SizedBox(height: 8),
                   Text(_testMsg!,
@@ -754,118 +814,72 @@ class _SettingsPageState extends State<SettingsPage> {
                               ? CupertinoColors.activeGreen
                               : CupertinoColors.destructiveRed)),
                 ],
-              ],
-            ),
-            const SizedBox(height: 16),
-            _SettingsSection(
-              title: l10n.help,
-              expanded: _sectionHelpOpen,
-              isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionHelpOpen = !_sectionHelpOpen),
-              children: [
-                Text(l10n.helpQuickStartTitle,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 6),
-                Text(l10n.helpQuickStartBody,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
-                const SizedBox(height: 10),
-                Text(l10n.helpTipsTitle,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 6),
-                Text(l10n.helpTipsBody,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _SettingsSection(
-              title: l10n.startupPage,
-              expanded: _sectionStartupOpen,
-              isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionStartupOpen = !_sectionStartupOpen),
-              children: [
-                Builder(builder: (ctx) {
-                  final options = <int, Widget>{
-                    0: Text(L10n.of(ctx).navUpcoming),
-                    1: Text(L10n.of(ctx).navBoard),
-                    2: Text(L10n.of(ctx).overview),
-                  };
-                  return CupertinoSlidingSegmentedControl<int>(
-                    groupValue: app.startupTabIndex,
-                    children: options,
-                    onValueChanged: (v) {
-                      if (v != null)
-                        context.read<AppState>().setStartupTabIndex(v);
-                    },
-                  );
-                }),
-                const SizedBox(height: 12),
-                Text(l10n.activeBoardSection,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600)),
+                // Angemeldet ausblenden: Der Schalter entfernt die Anmeldung.
+                if (!signedIn) ...[
+                const SizedBox(height: 20),
+                _SubTitle(l10n.localBoardSection),
                 const SizedBox(height: 8),
+                if (app.localMode) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: CupertinoColors.systemYellow.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: CupertinoColors.systemYellow),
+                    ),
+                    child: Text(l10n.localModeBanner,
+                        style: const TextStyle(fontSize: 13)),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(child: Text(l10n.startupBoardChoice)),
+                    Expanded(child: Text(l10n.localModeToggleLabel)),
+                    CupertinoSwitch(
+                      value: app.localMode,
+                      onChanged: (v) async {
+                        if (v) {
+                          await showCupertinoDialog(
+                            context: context,
+                            builder: (ctx) => CupertinoAlertDialog(
+                              title: Text(l10n.localModeEnableTitle),
+                              content: Text(l10n.localModeEnableContent),
+                              actions: [
+                                CupertinoDialogAction(
+                                    onPressed: () => Navigator.of(ctx).pop(),
+                                    child: Text(l10n.cancel)),
+                                CupertinoDialogAction(
+                                  isDefaultAction: true,
+                                  onPressed: () async {
+                                    Navigator.of(ctx).pop();
+                                    await context
+                                        .read<AppState>()
+                                        .setLocalMode(true);
+                                  },
+                                  child: Text(l10n.enable),
+                                ),
+                              ],
+                            ),
+                          );
+                        } else {
+                          await context.read<AppState>().setLocalMode(false);
+                        }
+                      },
+                    ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Builder(builder: (ctx) {
-                  final options = <String, Widget>{
-                    'default': Text(L10n.of(ctx).startupBoardDefault),
-                    'last': Text(L10n.of(ctx).startupBoardLast),
-                  };
-                  return CupertinoSlidingSegmentedControl<String>(
-                    groupValue: app.startupBoardMode,
-                    children: options,
-                    onValueChanged: (v) {
-                      if (v != null)
-                        context.read<AppState>().setStartupBoardMode(v);
-                    },
-                  );
-                }),
-                const SizedBox(height: 6),
-                Text(l10n.startupBoardHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
-                const SizedBox(height: 12),
-                if (app.boards.isEmpty)
-                  Text(l10n.noBoardsPleaseTest)
-                else
-                  _BoardPicker(
-                    boards: app.boards.where((b) => !b.archived).toList(),
-                    selected: () {
-                      final d = app.defaultBoardId;
-                      if (d != null) {
-                        return app.boards.firstWhere(
-                          (b) => b.id == d,
-                          orElse: () =>
-                              app.activeBoard ??
-                              (app.boards.isNotEmpty
-                                  ? app.boards.first
-                                  : Board.empty()),
-                        );
-                      }
-                      return app.activeBoard;
-                    }(),
-                    onChanged: (b) => app.setDefaultBoard(b),
-                  ),
+                ],
               ],
             ),
             if (Platform.isIOS) ...[
               const SizedBox(height: 16),
-              _SettingsSection(
-                title: l10n.notifications,
-                expanded: _sectionNotificationsOpen,
-                isDarkMode: app.isDarkMode,
-                onToggle: () => setState(() =>
-                    _sectionNotificationsOpen = !_sectionNotificationsOpen),
-                children: [
+            _SettingsSection(
+              title: l10n.notifications,
+              expanded: _sectionNotificationsOpen,
+              isDarkMode: app.isDarkMode,
+              onToggle: () => setState(() => _sectionNotificationsOpen = !_sectionNotificationsOpen),
+              children: [
                   Row(children: [
                     Expanded(child: Text(l10n.dueNotificationsEnable)),
                     CupertinoSwitch(
@@ -875,8 +889,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ]),
                   const SizedBox(height: 6),
                   Text(l10n.dueNotificationsHelp,
-                      style: const TextStyle(
-                          color: CupertinoColors.systemGrey, fontSize: 12)),
+                      style: _helpStyle(context)),
                   if (app.dueNotificationsEnabled) ...[
                     const SizedBox(height: 10),
                     Row(children: [
@@ -965,28 +978,23 @@ class _SettingsPageState extends State<SettingsPage> {
                               await showCupertinoDialog<bool>(
                             context: context,
                             builder: (ctx) => CupertinoAlertDialog(
-                              title: const Text(
-                                  'iOS blockiert Mitteilungen'),
-                              content: const Padding(
-                                padding: EdgeInsets.only(top: 8),
-                                child: Text(
-                                  'iOS verhindert gerade, dass Nextdeck '
-                                  'Banner anzeigen kann. '
-                                  'Bitte aktiviere die Mitteilungen in '
-                                  'den iOS-Einstellungen für Nextdeck.',
-                                ),
+                              title: Text(
+                                  l10n.iosBlocked),
+                              content: Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Text(l10n.iosBlockedHelp),
                               ),
                               actions: [
                                 CupertinoDialogAction(
                                   isDefaultAction: true,
                                   onPressed: () =>
                                       Navigator.of(ctx).pop(true),
-                                  child: const Text('Zu Einstellungen'),
+                                  child: Text(l10n.toSettings),
                                 ),
                                 CupertinoDialogAction(
                                   onPressed: () =>
                                       Navigator.of(ctx).pop(false),
-                                  child: const Text('Später'),
+                                  child: Text(l10n.later2),
                                 ),
                               ],
                             ),
@@ -1000,8 +1008,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ]),
                   const SizedBox(height: 6),
                   Text(l10n.activityNotificationsHelp,
-                      style: const TextStyle(
-                          color: CupertinoColors.systemGrey, fontSize: 12)),
+                      style: _helpStyle(context)),
                   // Permission-Status-Zeile — sichtbar wenn Toggle an,
                   // damit der User direkt sieht ob iOS blockiert.
                   if (app.activityNotificationsEnabled)
@@ -1028,9 +1035,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  ok
-                                      ? 'iOS-Mitteilungen erlaubt'
-                                      : 'iOS-Mitteilungen blockiert — Banner kommen nicht durch',
+                                  ok ? l10n.iosNotifAllowed : l10n.iosBlocked,
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: ok
@@ -1045,7 +1050,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       horizontal: 6, vertical: 0),
                                   onPressed: () =>
                                       app.openIosAppSettings(),
-                                  child: const Text('Öffnen',
+                                  child: Text(l10n.openAction,
                                       style: TextStyle(fontSize: 12)),
                                 ),
                             ],
@@ -1056,26 +1061,63 @@ class _SettingsPageState extends State<SettingsPage> {
 
                   if (app.activityNotificationsEnabled) ...[
                     const SizedBox(height: 14),
-                    const Text('Quelle',
+                    Text(l10n.notifWhich,
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600)),
+                    _NotifFilterToggle(
+                      label: l10n.fAssigned,
+                      filterKey: 'assigned',
+                      app: app,
+                    ),
+                    _NotifFilterToggle(
+                      label: l10n.fMention,
+                      filterKey: 'mention',
+                      app: app,
+                    ),
+                    _NotifFilterToggle(
+                      label: l10n.fComment,
+                      filterKey: 'comment',
+                      app: app,
+                    ),
+                    _NotifFilterToggle(
+                      label: l10n.fShare,
+                      filterKey: 'share',
+                      app: app,
+                    ),
+                    _NotifFilterToggle(
+                      label: l10n.fUpdates,
+                      filterKey: 'updates',
+                      app: app,
+                    ),
+
+                    const SizedBox(height: 8),
+                    _AdvancedToggle(
+                      open: _notifAdvancedOpen,
+                      onTap: () => setState(
+                          () => _notifAdvancedOpen = !_notifAdvancedOpen),
+                    ),
+                    if (_notifAdvancedOpen) ...[
+                    const SizedBox(height: 14),
+                    Text(l10n.notifSource,
                         style: TextStyle(
                             fontSize: 15, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 6),
                     CupertinoSlidingSegmentedControl<String>(
                       groupValue: app.notificationSource,
-                      children: const {
+                      children: {
                         'activity': Padding(
                           padding: EdgeInsets.symmetric(horizontal: 6),
-                          child: Text('Aktivitäten',
+                          child: Text(l10n.notifSourceActivity,
                               style: TextStyle(fontSize: 12)),
                         ),
                         'notifications': Padding(
                           padding: EdgeInsets.symmetric(horizontal: 6),
-                          child: Text('Notifications',
+                          child: Text(l10n.notifSourceNotifications,
                               style: TextStyle(fontSize: 12)),
                         ),
                         'both': Padding(
                           padding: EdgeInsets.symmetric(horizontal: 6),
-                          child: Text('Beide',
+                          child: Text(l10n.notifSourceBoth,
                               style: TextStyle(fontSize: 12)),
                         ),
                       },
@@ -1084,58 +1126,24 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                     const SizedBox(height: 6),
-                    const Text(
-                      '„Aktivitäten" ist immun gegen Race-Conditions, '
-                      'wenn die offizielle Nextcloud-App parallel läuft. '
-                      '„Notifications" nutzt die zentrale Notifications-API '
-                      '(kann mit der Nextcloud-App kollidieren).',
-                      style: TextStyle(
-                          color: CupertinoColors.systemGrey, fontSize: 12),
+                    Text(
+                      l10n.notifSourceHelp,
+                      style: _helpStyle(context),
                     ),
 
                     const SizedBox(height: 14),
-                    const Text('Welche Aktivitäten benachrichtigen?',
-                        style: TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w600)),
-                    _NotifFilterToggle(
-                      label: 'Karten an mich zugewiesen',
-                      filterKey: 'assigned',
-                      app: app,
-                    ),
-                    _NotifFilterToggle(
-                      label: '@-Erwähnungen (Beschreibung & Kommentare)',
-                      filterKey: 'mention',
-                      app: app,
-                    ),
-                    _NotifFilterToggle(
-                      label: 'Neue Kommentare',
-                      filterKey: 'comment',
-                      app: app,
-                    ),
-                    _NotifFilterToggle(
-                      label: 'Geteilte Boards/Karten',
-                      filterKey: 'share',
-                      app: app,
-                    ),
-                    _NotifFilterToggle(
-                      label: 'Sonstige Deck-Aktivität',
-                      filterKey: 'updates',
-                      app: app,
-                    ),
-
-                    const SizedBox(height: 14),
-                    const Text('Prüf-Intervall',
+                    Text(l10n.notifInterval,
                         style: TextStyle(
                             fontSize: 15, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 6),
                     CupertinoSlidingSegmentedControl<int>(
                       groupValue: _clampPollMinutes(
                           app.notificationPollMinutes),
-                      children: const {
+                      children: {
                         0: Padding(
                           padding: EdgeInsets.symmetric(horizontal: 6),
                           child:
-                              Text('Aus', style: TextStyle(fontSize: 12)),
+                              Text(l10n.offLabel, style: TextStyle(fontSize: 12)),
                         ),
                         1: Padding(
                           padding: EdgeInsets.symmetric(horizontal: 6),
@@ -1163,24 +1171,21 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                     const SizedBox(height: 6),
-                    const Text(
-                      'Im Vordergrund läuft der Poll als Teil des Sync-Ticks '
-                      '(max. dieser Intervall). Im Hintergrund entscheidet '
-                      'iOS — typisch alle 15–60 min.',
-                      style: TextStyle(
-                          color: CupertinoColors.systemGrey, fontSize: 12),
+                    Text(
+                      l10n.notifIntervalHelp,
+                      style: _helpStyle(context),
                     ),
+                    ],
                   ],
-                ],
-              ),
+              ],
+            ),
             ],
             const SizedBox(height: 16),
             _SettingsSection(
               title: l10n.appearance,
               expanded: _sectionAppearanceOpen,
               isDarkMode: app.isDarkMode,
-              onToggle: () => setState(
-                  () => _sectionAppearanceOpen = !_sectionAppearanceOpen),
+              onToggle: () => setState(() => _sectionAppearanceOpen = !_sectionAppearanceOpen),
               children: [
                 Text(l10n.themeMode,
                     style: const TextStyle(
@@ -1210,8 +1215,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(l10n.themeModeHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
                 const SizedBox(height: 12),
                 Text(l10n.boardBandMode,
                     style: const TextStyle(
@@ -1237,8 +1241,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(l10n.boardBandHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1251,8 +1254,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(l10n.smartColorsHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1265,8 +1267,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(l10n.cardColorsFromLabelsHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1279,8 +1280,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(l10n.showDescriptionHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1293,120 +1293,101 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(l10n.overviewShowBoardInfoHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
+                const SizedBox(height: 20),
+                _SubTitle(l10n.startupPage),
+                const SizedBox(height: 8),
+                Builder(builder: (ctx) {
+                  final options = <int, Widget>{
+                    0: Text(L10n.of(ctx).navUpcoming),
+                    1: Text(L10n.of(ctx).navBoard),
+                    2: Text(L10n.of(ctx).overview),
+                  };
+                  return CupertinoSlidingSegmentedControl<int>(
+                    groupValue: app.startupTabIndex,
+                    children: options,
+                    onValueChanged: (v) {
+                      if (v != null)
+                        context.read<AppState>().setStartupTabIndex(v);
+                    },
+                  );
+                }),
                 const SizedBox(height: 12),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: Text(l10n.upcomingSingleColumnLabel)),
-                    CupertinoSwitch(
-                        value: app.upcomingSingleColumn,
-                        onChanged: (v) => app.setUpcomingSingleColumn(v)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(l10n.upcomingSingleColumnHelp,
+                Text(l10n.activeBoardSection,
                     style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _SettingsSection(
-              title: l10n.language,
-              expanded: _sectionLanguageOpen,
-              isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionLanguageOpen = !_sectionLanguageOpen),
-              children: [
+                        fontSize: 16, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 8),
                 Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        app.localeCode == null
-                            ? l10n.systemLanguage
-                            : (app.localeCode == 'de'
-                                ? l10n.german
-                                : app.localeCode == 'es'
-                                    ? l10n.spanish
-                                    : l10n.english),
-                      ),
-                    ),
-                    CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      onPressed: () async {
-                        await showCupertinoModalPopup(
-                          context: context,
-                          builder: (ctx) => CupertinoActionSheet(
-                            title: Text(l10n.language),
-                            actions: [
-                              CupertinoActionSheetAction(
-                                  onPressed: () {
-                                    Navigator.of(ctx).pop();
-                                    app.setLocale(null);
-                                  },
-                                  child: Text(l10n.systemLanguage)),
-                              CupertinoActionSheetAction(
-                                  onPressed: () {
-                                    Navigator.of(ctx).pop();
-                                    app.setLocale('de');
-                                  },
-                                  child: Text(l10n.german)),
-                              CupertinoActionSheetAction(
-                                  onPressed: () {
-                                    Navigator.of(ctx).pop();
-                                    app.setLocale('en');
-                                  },
-                                  child: Text(l10n.english)),
-                              CupertinoActionSheetAction(
-                                  onPressed: () {
-                                    Navigator.of(ctx).pop();
-                                    app.setLocale('es');
-                                  },
-                                  child: Text(l10n.spanish)),
-                            ],
-                            cancelButton: CupertinoActionSheetAction(
-                                onPressed: () => Navigator.of(ctx).pop(),
-                                isDefaultAction: true,
-                                child: Text(l10n.cancel)),
-                          ),
-                        );
-                      },
-                      child: const Icon(CupertinoIcons.globe),
-                    ),
+                    Expanded(child: Text(l10n.startupBoardChoice)),
                   ],
                 ),
+                const SizedBox(height: 8),
+                Builder(builder: (ctx) {
+                  final options = <String, Widget>{
+                    'default': Text(L10n.of(ctx).startupBoardDefault),
+                    'last': Text(L10n.of(ctx).startupBoardLast),
+                  };
+                  return CupertinoSlidingSegmentedControl<String>(
+                    groupValue: app.startupBoardMode,
+                    children: options,
+                    onValueChanged: (v) {
+                      if (v != null)
+                        context.read<AppState>().setStartupBoardMode(v);
+                    },
+                  );
+                }),
+                const SizedBox(height: 6),
+                Text(l10n.startupBoardHelp,
+                    style: _helpStyle(context)),
+                const SizedBox(height: 12),
+                if (app.boards.isEmpty)
+                  Text(l10n.noBoardsPleaseTest)
+                else
+                  _BoardPicker(
+                    boards: app.boards.where((b) => !b.archived).toList(),
+                    selected: () {
+                      final d = app.defaultBoardId;
+                      if (d != null) {
+                        return app.boards.firstWhere(
+                          (b) => b.id == d,
+                          orElse: () =>
+                              app.activeBoard ??
+                              (app.boards.isNotEmpty
+                                  ? app.boards.first
+                                  : Board.empty()),
+                        );
+                      }
+                      return app.activeBoard;
+                    }(),
+                    onChanged: (b) => app.setDefaultBoard(b),
+                  ),
               ],
             ),
             const SizedBox(height: 16),
             _SettingsSection(
-              title: 'Synchronisation',
+              title: l10n.syncSection,
               expanded: _sectionSyncOpen,
               isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionSyncOpen = !_sectionSyncOpen),
+              onToggle: () => setState(() => _sectionSyncOpen = !_sectionSyncOpen),
               children: [
-                const Text(
-                  'Wie oft die App im Hintergrund Änderungen vom Server holt. '
-                  'Bei jedem Sync werden Karten-Zuweisungen und @-Erwähnungen '
-                  'geprüft – entsprechende Benachrichtigungen erscheinen, '
-                  'sofern sie unter „Benachrichtigungen" aktiv sind.',
-                  style: TextStyle(
-                      color: CupertinoColors.systemGrey, fontSize: 12),
+                Text(
+                      l10n.syncHelp,
+                      style: _helpStyle(context),
                 ),
                 const SizedBox(height: 14),
 
                 // ---- Globaler Standard ----
-                const Text('Standard für alle Boards',
+                Text(l10n.syncAllBoards,
                     style:
                         TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
                 CupertinoSlidingSegmentedControl<int>(
                   groupValue: app.globalSyncIntervalMinutes,
-                  children: const {
+                  children: {
                     0: Padding(
                       padding: EdgeInsets.symmetric(horizontal: 8),
-                      child: Text('Aus'),
+                      child: Text(l10n.offLabel),
                     ),
                     5: Padding(
                       padding: EdgeInsets.symmetric(horizontal: 8),
@@ -1430,17 +1411,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
                 const SizedBox(height: 6),
-                const Text(
-                  '„Aus" deaktiviert den automatischen Sync. Pull-to-Refresh '
-                  'in „Anstehend" wirkt jederzeit weiter.',
-                  style: TextStyle(
-                      color: CupertinoColors.systemGrey, fontSize: 12),
+                Text(
+                      l10n.syncOffHelp,
+                      style: _helpStyle(context),
                 ),
 
                 // ---- Aktives Board ----
                 if (app.activeBoard != null) ...[
                   const SizedBox(height: 18),
-                  Text('Aktives Board: ${app.activeBoard!.title}',
+                  Text(l10n.syncActiveBoard(app.activeBoard!.title),
                       style: const TextStyle(
                           fontSize: 16, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 6),
@@ -1474,7 +1453,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           size: 14,
                           color: CupertinoColors.systemGrey),
                       const SizedBox(width: 6),
-                      const Text('Weitere Boards',
+                      Text(l10n.syncOtherBoards,
                           style: TextStyle(
                               fontSize: 15, fontWeight: FontWeight.w600)),
                     ],
@@ -1506,146 +1485,35 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ],
             ),
-
             const SizedBox(height: 16),
             _SettingsSection(
-              title: l10n.performance,
-              expanded: _sectionPerformanceOpen,
+              title: l10n.helpAndInfo,
+              expanded: _sectionHelpOpen,
               isDarkMode: app.isDarkMode,
-              onToggle: () => setState(
-                  () => _sectionPerformanceOpen = !_sectionPerformanceOpen),
+              onToggle: () => setState(() => _sectionHelpOpen = !_sectionHelpOpen),
               children: [
-                Text(L10n.of(context).fullSyncManualHint,
+                Text(l10n.helpQuickStartTitle,
                     style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(child: Text(L10n.of(context).showOnlyMyCardsLabel)),
-                  CupertinoSwitch(
-                      value: app.upcomingAssignedOnly,
-                      onChanged: (v) async {
-                        app.setUpcomingAssignedOnly(v);
-                        if (v) {
-                          await app.refreshUpcomingAssigneesIfNeeded();
-                        }
-                      })
-                ]),
+                        fontSize: 16, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
-                Text(L10n.of(context).showOnlyMyCardsHelp,
+                Text(l10n.helpQuickStartBody,
+                    style: _helpStyle(context)),
+                const SizedBox(height: 10),
+                Text(l10n.helpTipsTitle,
                     style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                        fontSize: 16, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Text(l10n.helpTipsBody,
+                    style: _helpStyle(context)),
+                const SizedBox(height: 20),
+                _SubTitle(l10n.supportAndData),
                 const SizedBox(height: 8),
-                Text(L10n.of(context).upcomingProgressHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
-                // Hinweis: Der frühere Per-Board-Sync-Selector ist in die
-                // dedizierte Sektion „Synchronisation" weiter oben verschoben
-                // (Globaler Default + Pro-Board-Override für alle Boards).
-              ],
-            ),
-            const SizedBox(height: 16),
-            _SettingsSection(
-              title: l10n.localBoardSection,
-              expanded: _sectionLocalOpen,
-              isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionLocalOpen = !_sectionLocalOpen),
-              children: [
-                if (app.localMode) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: CupertinoColors.systemYellow.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: CupertinoColors.systemYellow),
-                    ),
-                    child: Text(l10n.localModeBanner,
-                        style: const TextStyle(fontSize: 13)),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: Text(l10n.localModeToggleLabel)),
-                    CupertinoSwitch(
-                      value: app.localMode,
-                      onChanged: (v) async {
-                        if (v) {
-                          await showCupertinoDialog(
-                            context: context,
-                            builder: (ctx) => CupertinoAlertDialog(
-                              title: Text(l10n.localModeEnableTitle),
-                              content: Text(l10n.localModeEnableContent),
-                              actions: [
-                                CupertinoDialogAction(
-                                    onPressed: () => Navigator.of(ctx).pop(),
-                                    child: Text(l10n.cancel)),
-                                CupertinoDialogAction(
-                                  isDefaultAction: true,
-                                  onPressed: () async {
-                                    Navigator.of(ctx).pop();
-                                    await context
-                                        .read<AppState>()
-                                        .setLocalMode(true);
-                                  },
-                                  child: Text(l10n.enable),
-                                ),
-                              ],
-                            ),
-                          );
-                        } else {
-                          await context.read<AppState>().setLocalMode(false);
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _SettingsSection(
-              title: l10n.developer,
-              expanded: _sectionDeveloperOpen,
-              isDarkMode: app.isDarkMode,
-              onToggle: () => setState(
-                  () => _sectionDeveloperOpen = !_sectionDeveloperOpen),
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: Text(l10n.enableNetworkLogs)),
-                    CupertinoSwitch(
-                      value: LogService().enabled,
-                      onChanged: (v) {
-                        LogService().enabled = v;
-                        setState(() {});
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                CupertinoButton(
-                  onPressed: () => Navigator.of(context).push(
-                      CupertinoPageRoute(builder: (_) => const DebugLogPage())),
-                  child: Text(l10n.viewLogs),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _SettingsSection(
-              title: l10n.supportAndData,
-              expanded: _sectionSupportOpen,
-              isDarkMode: app.isDarkMode,
-              onToggle: () =>
-                  setState(() => _sectionSupportOpen = !_sectionSupportOpen),
-              children: [
                 Text(l10n.helpContact,
                     style: const TextStyle(
                         color: CupertinoColors.systemBlue, fontSize: 13)),
                 const SizedBox(height: 12),
                 Text(L10n.of(context).clearLocalDataHelp,
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12)),
+                    style: _helpStyle(context)),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
@@ -1671,9 +1539,29 @@ class _SettingsPageState extends State<SettingsPage> {
                           idx > 0 ? kAppVersion.substring(0, idx) : kAppVersion;
                       return '${l10n.appVersionLabel}: $pretty';
                     }(),
-                    style: const TextStyle(
-                        color: CupertinoColors.systemGrey, fontSize: 12),
+                    style: _helpStyle(context),
                   ),
+                ),
+                const SizedBox(height: 20),
+                _SubTitle(l10n.developer),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: Text(l10n.enableNetworkLogs)),
+                    CupertinoSwitch(
+                      value: LogService().enabled,
+                      onChanged: (v) {
+                        LogService().enabled = v;
+                        setState(() {});
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                CupertinoButton(
+                  onPressed: () => Navigator.of(context).push(
+                      CupertinoPageRoute(builder: (_) => const DebugLogPage())),
+                  child: Text(l10n.viewLogs),
                 ),
               ],
             ),
@@ -1834,6 +1722,40 @@ class _SettingsSection extends StatelessWidget {
   }
 }
 
+TextStyle _helpStyle(BuildContext context) => TextStyle(
+    color: CupertinoColors.secondaryLabel.resolveFrom(context), fontSize: 13);
+
+class _SubTitle extends StatelessWidget {
+  final String text;
+  const _SubTitle(this.text);
+  @override
+  Widget build(BuildContext context) => Text(text,
+      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700));
+}
+
+class _AdvancedToggle extends StatelessWidget {
+  final bool open;
+  final VoidCallback onTap;
+  const _AdvancedToggle({required this.open, required this.onTap});
+  @override
+  Widget build(BuildContext context) => CupertinoButton(
+        padding: EdgeInsets.zero,
+        onPressed: onTap,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+                open
+                    ? CupertinoIcons.chevron_down
+                    : CupertinoIcons.chevron_right,
+                size: 14),
+            const SizedBox(width: 6),
+            Text(L10n.of(context).advanced),
+          ],
+        ),
+      );
+}
+
 class _Divider extends StatelessWidget {
   const _Divider();
   @override
@@ -1914,6 +1836,7 @@ class _SyncIntervalSegmented extends StatelessWidget {
   Widget build(BuildContext context) {
     // Marker-Wert -1 = "Standard" (kein Override) — null funktioniert in
     // CupertinoSlidingSegmentedControl<int> nicht zuverlässig.
+    final l10n = L10n.of(context);
     const allowedKeys = {-1, 0, 1, 5, 15, 30};
     final raw = currentOverride;
     // Robust gegen unbekannte Override-Werte aus alten Settings-Versionen
@@ -1925,14 +1848,14 @@ class _SyncIntervalSegmented extends StatelessWidget {
         : (allowedKeys.contains(raw) ? raw : null);
     return CupertinoSlidingSegmentedControl<int>(
       groupValue: value,
-      children: const {
+      children: {
         -1: Padding(
           padding: EdgeInsets.symmetric(horizontal: 6),
-          child: Text('Standard', style: TextStyle(fontSize: 12)),
+          child: Text(l10n.defaultLabel, style: TextStyle(fontSize: 12)),
         ),
         0: Padding(
           padding: EdgeInsets.symmetric(horizontal: 6),
-          child: Text('Aus', style: TextStyle(fontSize: 12)),
+          child: Text(l10n.offLabel, style: TextStyle(fontSize: 12)),
         ),
         1: Padding(
           padding: EdgeInsets.symmetric(horizontal: 6),

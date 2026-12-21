@@ -93,11 +93,18 @@ class AppTheme {
     return _tint(col, app.isDarkMode ? -0.1 + tweak : 0.25 + tweak);
   }
 
+  /// Füllfarben für Fälligkeits-Pills. Weißer Text darauf hat mindestens
+  /// 4,5:1 Kontrast, unabhängig von der Kartenfarbe.
+  static const Color dueOverdue = Color(0xFFC4271D);
+  static const Color dueSoon = Color(0xFFB25000);
+  static const Color dueDone = Color(0xFF1E7B34);
+
   static Color textOn(Color bg) {
     final r = bg.red / 255.0, g = bg.green / 255.0, b = bg.blue / 255.0;
     double lum(double c) => c <= 0.03928 ? c / 12.92 : math.pow(((c + 0.055) / 1.055), 2.4).toDouble();
     final L = 0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b);
-    return L > 0.55 ? CupertinoColors.black : CupertinoColors.white;
+    // 0,179 ist der Punkt, an dem Schwarz und Weiß gleich viel Kontrast haben.
+    return L > 0.179 ? CupertinoColors.black : CupertinoColors.white;
   }
 
   static Color appBackground(AppState app) {

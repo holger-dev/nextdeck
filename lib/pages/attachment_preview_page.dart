@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
+import '../l10n/app_localizations.dart';
 import '../widgets/glass_back_button.dart';
 
 class AttachmentPreviewPage extends StatelessWidget {
@@ -19,7 +20,7 @@ class AttachmentPreviewPage extends StatelessWidget {
         child: Center(
           child: isImage
               ? InteractiveViewer(child: Image.memory(bytes, fit: BoxFit.contain))
-              : const Text('Vorschau nicht verfügbar. Bitte "Öffnen…" benutzen.'),
+              : Text(L10n.of(context).noPreview),
         ),
       ),
     );

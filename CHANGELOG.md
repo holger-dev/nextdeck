@@ -4,6 +4,19 @@ All notable changes are documented in this file.
 
 This changelog is based on `STORE.md` and links to detailed release notes in `changelog/`.
 
+## [2.7] - in progress
+- Card view rebuilt: description reads as plain text, tap to edit, one-row format bar above the keyboard; tasks are checkable in place; uniform property rows; iPhone and iPad share the same building blocks.
+- Saving rebuilt: opening a card no longer writes to the server, only changed fields are sent on top of a fresh server copy, title edits and last-second typing are kept, failed saves are shown with a retry, cards no longer jump to the end of the list (`order: 999`).
+- Fixed: local mode lost all cards on restart and could not open cards.
+- Settings: account status with switch account / sign out instead of the full login form.
+- Performance: hidden tabs no longer rebuild on every change, a single-board sync re-reads only that board, large responses are decoded off the UI thread, search runs in one pass.
+- Upcoming is one list sorted by due date with pull to refresh; column mode removed. It could show the wrong card when a card was missing.
+- Settings reduced to five sections; language now follows iOS.
+- New card sheet with description; keeps your text if creation fails.
+- Better contrast for text on coloured surfaces and due badges; VoiceOver names for icon buttons.
+- Minimum iOS version lowered from 26.2 to 15.0.
+- Details: `changelog/2.7.md`.
+
 ## [2.6]
 - Sign in with Nextcloud (Login Flow v2): enter the server, sign in on the regular Nextcloud page in an in-app browser (2FA/SSO included), and the app receives an automatically generated, per-device app password. No more manual app passwords; the manual login remains as a collapsible fallback. Poll token and app password are never written to the network log.
 - Attachments are stored like in the Deck web UI: uploads now use `type=file`, so files land in the user's Nextcloud "Deck" folder and are visible in the Files app (fixes the "shadow copy" of edited PDFs). Automatic fallback to Deck's internal storage when the server rejects it (e.g. quota full, older Deck). Corrects the #83 assumption that `type=file` is not an upload.

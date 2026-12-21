@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+
+import 'nav_icon_button.dart';
 
 /// NC 2.0: Zurück-Button im Glass-Look für gepushte Seiten — ersetzt den
 /// iOS-Standard-Back (blaues Chevron + „Zurück"-Text), damit die Navigation
@@ -11,10 +12,10 @@ class GlassBackButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassIconButton(
-      size: 38,
-      icon: Icon(CupertinoIcons.chevron_left,
-          size: 19, color: color ?? CupertinoColors.label.resolveFrom(context)),
+    return NavIconButton(
+      icon: CupertinoIcons.chevron_left,
+      label: CupertinoLocalizations.of(context).backButtonLabel,
+      color: color,
       onPressed: () => Navigator.of(context).maybePop(),
     );
   }
