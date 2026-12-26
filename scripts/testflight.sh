@@ -7,8 +7,9 @@
 #
 # Voraussetzungen: Xcode mit angemeldetem Apple-Konto (Team STPC9PGU2D), CocoaPods und
 # Flutter (.flutter-sdk im Projekt, sonst aus dem PATH). API-Schlüssel sind nicht nötig.
-# Die Build-Nummer ist Datum und Uhrzeit, damit sie immer steigt. App und Widget
-# bekommen dieselbe. Die Version kommt aus pubspec.yaml.
+# Version und Build-Nummer kommen aus pubspec.yaml, App und Widget bekommen dieselbe.
+# Ist die Nummer bei Apple schon vergeben: BUILD_NUMBER=31 scripts/testflight.sh --hochladen
+# Keine Datumsnummern verwenden: Xcode Cloud zählt kleine Zahlen hoch und käme nicht mehr darüber.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,7 +24,7 @@ esac
 TEAM="STPC9PGU2D"
 OUT="build/testflight"
 ARCHIVE="$OUT/NextDeck.xcarchive"
-BUILD_NUMBER="$(date +%Y%m%d%H%M)"
+BUILD_NUMBER="${BUILD_NUMBER:-$(sed -n 's/^version: *[0-9.]*+\([0-9]*\).*/\1/p' pubspec.yaml)}"
 VERSION="$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' pubspec.yaml)"
 FLUTTER="flutter"
 [ -x .flutter-sdk/bin/flutter ] && FLUTTER=".flutter-sdk/bin/flutter"
