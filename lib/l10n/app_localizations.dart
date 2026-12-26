@@ -1229,6 +1229,31 @@ class L10n {
       : _isEs
           ? 'Inicio de sesión correcto: $total tableros cargados, pero faltan las tarjetas de $failed tablero(s). El servidor probablemente está limitando las peticiones. Espera un momento y vuelve a pulsar el botón.'
           : 'Login OK – $total boards loaded, but cards for $failed board(s) are still missing. The server is probably rate-limiting (e.g. after a failed login attempt). Please wait a moment and tap the button again.';
+  String loginOkComplete(int total) => _isDe
+      ? 'Angemeldet. $total ${total == 1 ? 'Board' : 'Boards'} geladen.'
+      : _isEs
+          ? 'Sesión iniciada. $total ${total == 1 ? 'tablero cargado' : 'tableros cargados'}.'
+          : 'Signed in. $total ${total == 1 ? 'board' : 'boards'} loaded.';
+  String get bootConnecting => _isDe
+      ? 'Verbinde mit dem Server …'
+      : _isEs
+          ? 'Conectando con el servidor…'
+          : 'Connecting to the server…';
+  String get bootLoading => _isDe
+      ? 'Lade Boards und Karten …'
+      : _isEs
+          ? 'Cargando tableros y tarjetas…'
+          : 'Loading boards and cards…';
+  String get bootPreparing => _isDe
+      ? 'Bereite die Ansicht vor …'
+      : _isEs
+          ? 'Preparando la vista…'
+          : 'Preparing the view…';
+  String get commentFailed => _isDe
+      ? 'Kommentar konnte nicht gesendet werden. Dein Text ist noch da.'
+      : _isEs
+          ? 'No se pudo enviar el comentario. Tu texto sigue aquí.'
+          : 'Couldn’t send the comment. Your text is still here.';
   String get cardsNotLoadedYet => _isDe
       ? 'Die Karten konnten noch nicht geladen werden — der Server war eventuell kurz überlastet. Sie werden automatisch nachgeladen.'
       : _isEs

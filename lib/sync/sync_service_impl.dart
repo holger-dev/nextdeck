@@ -40,7 +40,15 @@ class SyncServiceImpl implements SyncService {
 
   @override
   void dispose() {
+    _disposed = true;
     _client.close();
+  }
+
+  // Nach Abmelden oder Kontowechsel: nichts mehr anfragen und vor allem
+  // nichts mehr in den (gemeinsamen) Cache schreiben.
+  bool _disposed = false;
+  void _checkActive() {
+    if (_disposed) throw StateError('sync disposed');
   }
 
   /// Wird gerufen, wenn der Server drosselt (429) — der AppState pausiert
@@ -87,6 +95,7 @@ class SyncServiceImpl implements SyncService {
         await Future.delayed(Duration(seconds: attempt == 1 ? 2 : 5));
       }
       for (final uri in uris) {
+        _checkActive();
         try {
           final res = await _client
               .get(uri, headers: headers)
@@ -166,6 +175,7 @@ class SyncServiceImpl implements SyncService {
       }
       
       final boardsData = (await decodeJson(boardsResponse.body)) as List;
+      _checkActive();
       final boards = <Map<String, dynamic>>[];
       // Boards, deren Karten nicht im details=true-Response stecken und
       // die einen separaten Stacks-Call brauchen — werden NACH der
@@ -294,6 +304,7 @@ class SyncServiceImpl implements SyncService {
           } catch (_) {}
         }
       }
+      _checkActive();
       _lastSyncFailedBoards = failedStacks.length;
       if (failedStacks.isNotEmpty) {
         debugPrint('[sync] cards still missing for boards: $failedStacks');
@@ -340,6 +351,7 @@ class SyncServiceImpl implements SyncService {
       }
       
       final stacksWithCards = (await decodeJson(stacksResponse.body)) as List;
+      _checkActive();
       final stacks = <Map<String, dynamic>>[];
       final columns = <Map<String, dynamic>>[];
       

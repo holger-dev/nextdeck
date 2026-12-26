@@ -474,7 +474,7 @@ class _SettingsPageState extends State<SettingsPage> {
         void syncListener() {
           if (mounted && app.bootSyncing) {
             setState(() {
-              _testMsg = app.bootMessage ?? 'Synchronisiere...';
+              _testMsg = app.bootMessage ?? l10n.bootLoading;
             });
           }
         }
@@ -496,7 +496,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   // Ehrlich bleiben: Karten einzelner Boards fehlen noch
                   // (Server drosselt vermutlich) — User weiß, was zu tun ist.
                   ? l10n.loginOkPartial(count, failed)
-                  : 'Login OK - $count Boards gefunden, alle Stacks und Karten synchronisiert';
+                  : l10n.loginOkComplete(count);
           _testOk = failed == 0;
           _changeAccount = false;
         });
@@ -639,29 +639,33 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 12),
                 if (signedIn && !showLoginForm)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: CupertinoButton(
-                          onPressed: () => setState(() {
-                            _changeAccount = true;
-                            _showManualLogin = false;
-                            _testMsg = null;
-                          }),
-                          child: Text(l10n.changeAccount),
-                        ),
+                  Builder(builder: (context) {
+                    final buttons = [
+                      CupertinoButton(
+                        onPressed: () => setState(() {
+                          _changeAccount = true;
+                          _showManualLogin = false;
+                          _testMsg = null;
+                        }),
+                        child: Text(l10n.changeAccount),
                       ),
-                      Expanded(
-                        child: CupertinoButton(
-                          onPressed: _confirmSignOut,
-                          child: Text(l10n.signOut,
-                              style: TextStyle(
-                                  color: CupertinoColors.destructiveRed
-                                      .resolveFrom(context))),
-                        ),
+                      CupertinoButton(
+                        onPressed: _confirmSignOut,
+                        child: Text(l10n.signOut,
+                            style: TextStyle(
+                                color: CupertinoColors.destructiveRed
+                                    .resolveFrom(context))),
                       ),
-                    ],
-                  ),
+                    ];
+                    // Bei großer Schrift untereinander
+                    if (MediaQuery.textScalerOf(context).scale(10) >= 14) {
+                      return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: buttons);
+                    }
+                    return Row(
+                        children: [for (final b in buttons) Expanded(child: b)]);
+                  }),
                 if (showLoginForm) ...[
                 CupertinoTextField(
                   controller: _url,
@@ -1102,7 +1106,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         style: TextStyle(
                             fontSize: 15, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 6),
-                    CupertinoSlidingSegmentedControl<String>(
+                    _Segmented<String>(
                       groupValue: app.notificationSource,
                       children: {
                         'activity': Padding(
@@ -1136,7 +1140,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         style: TextStyle(
                             fontSize: 15, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 6),
-                    CupertinoSlidingSegmentedControl<int>(
+                    _Segmented<int>(
                       groupValue: _clampPollMinutes(
                           app.notificationPollMinutes),
                       children: {
@@ -1191,7 +1195,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     style: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
-                CupertinoSlidingSegmentedControl<String>(
+                _Segmented<String>(
                   groupValue: app.themeMode,
                   children: {
                     'light': Padding(
@@ -1221,7 +1225,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     style: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
-                CupertinoSlidingSegmentedControl<String>(
+                _Segmented<String>(
                   groupValue: app.boardBandMode,
                   children: {
                     'nextcloud': Padding(
@@ -1303,7 +1307,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     1: Text(L10n.of(ctx).navBoard),
                     2: Text(L10n.of(ctx).overview),
                   };
-                  return CupertinoSlidingSegmentedControl<int>(
+                  return _Segmented<int>(
                     groupValue: app.startupTabIndex,
                     children: options,
                     onValueChanged: (v) {
@@ -1328,7 +1332,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     'default': Text(L10n.of(ctx).startupBoardDefault),
                     'last': Text(L10n.of(ctx).startupBoardLast),
                   };
-                  return CupertinoSlidingSegmentedControl<String>(
+                  return _Segmented<String>(
                     groupValue: app.startupBoardMode,
                     children: options,
                     onValueChanged: (v) {
@@ -1382,7 +1386,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     style:
                         TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
-                CupertinoSlidingSegmentedControl<int>(
+                _Segmented<int>(
                   groupValue: app.globalSyncIntervalMinutes,
                   children: {
                     0: Padding(
@@ -1453,9 +1457,11 @@ class _SettingsPageState extends State<SettingsPage> {
                           size: 14,
                           color: CupertinoColors.systemGrey),
                       const SizedBox(width: 6),
-                      Text(l10n.syncOtherBoards,
-                          style: TextStyle(
-                              fontSize: 15, fontWeight: FontWeight.w600)),
+                      Expanded(
+                        child: Text(l10n.syncOtherBoards,
+                            style: const TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.w600)),
+                      ),
                     ],
                   ),
                 ),
@@ -1523,6 +1529,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: app.isSyncing ? null : _confirmClearLocalData,
                     child: Text(
                       L10n.of(context).clearLocalData,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(color: CupertinoColors.white),
                     ),
                   ),
@@ -1610,6 +1617,28 @@ class _ThemeSelector extends StatelessWidget {
   }
 }
 
+/// Auswahlleiste, deren Beschriftungen bei wenig Platz kleiner werden, statt
+/// umzubrechen oder abgeschnitten zu werden (kleine iPhones, große Schrift).
+class _Segmented<T extends Object> extends StatelessWidget {
+  final T? groupValue;
+  final Map<T, Widget> children;
+  final ValueChanged<T?> onValueChanged;
+  const _Segmented(
+      {required this.groupValue,
+      required this.children,
+      required this.onValueChanged});
+
+  @override
+  Widget build(BuildContext context) => CupertinoSlidingSegmentedControl<T>(
+        groupValue: groupValue,
+        onValueChanged: onValueChanged,
+        children: {
+          for (final e in children.entries)
+            e.key: FittedBox(fit: BoxFit.scaleDown, child: e.value),
+        },
+      );
+}
+
 class _BoardPicker extends StatelessWidget {
   final List<Board> boards;
   final Board? selected;
@@ -1630,9 +1659,14 @@ class _BoardPicker extends StatelessWidget {
       height: 180,
       child: CupertinoPicker(
         scrollController: controller,
-        itemExtent: 36,
+        // Zeilenhöhe wächst mit der Schrift, lange Namen werden gekürzt
+        itemExtent: MediaQuery.textScalerOf(context).scale(36).clamp(36.0, 90.0),
         onSelectedItemChanged: (i) => onChanged(boards[i]),
-        children: boards.map((b) => Center(child: Text(b.title))).toList(),
+        children: boards
+            .map((b) => Center(
+                child: Text(b.title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis)))
+            .toList(),
       ),
     );
   }
@@ -1846,7 +1880,7 @@ class _SyncIntervalSegmented extends StatelessWidget {
     final int? value = raw == null
         ? -1
         : (allowedKeys.contains(raw) ? raw : null);
-    return CupertinoSlidingSegmentedControl<int>(
+    return _Segmented<int>(
       groupValue: value,
       children: {
         -1: Padding(
