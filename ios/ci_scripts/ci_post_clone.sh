@@ -20,4 +20,8 @@ flutter --version
 flutter precache --ios
 flutter pub get --enforce-lockfile
 # Schreibt die Xcode-Einstellungen und führt pod install aus. Gebaut und signiert wird danach von Xcode Cloud.
-flutter build ios --config-only --release --no-codesign
+# App und Widget bekommen dieselbe Build-Nummer, die Xcode Cloud hochzählt.
+# Startwert: App Store Connect → Xcode Cloud → Einstellungen → Build-Nummer (über 30).
+BUILD_NUMBER="${CI_BUILD_NUMBER:?nur in Xcode Cloud ausführen}"
+sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = $BUILD_NUMBER;/" ios/Runner.xcodeproj/project.pbxproj
+flutter build ios --config-only --release --no-codesign --build-number="$BUILD_NUMBER"
