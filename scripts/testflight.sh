@@ -8,7 +8,7 @@
 # Voraussetzungen: Xcode mit angemeldetem Apple-Konto (Team STPC9PGU2D), CocoaPods und
 # Flutter (.flutter-sdk im Projekt, sonst aus dem PATH). API-Schlüssel sind nicht nötig.
 # Version und Build-Nummer kommen aus pubspec.yaml, App und Widget bekommen dieselbe.
-# Ist die Nummer bei Apple schon vergeben: BUILD_NUMBER=31 scripts/testflight.sh --hochladen
+# Ist die Nummer bei Apple schon vergeben: BUILD_NUMBER=33 scripts/testflight.sh --hochladen
 # Keine Datumsnummern verwenden: Xcode Cloud zählt kleine Zahlen hoch und käme nicht mehr darüber.
 set -euo pipefail
 cd "$(dirname "$0")/.."
