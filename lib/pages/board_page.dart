@@ -880,18 +880,12 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
           ? (app.archivedCardsForBoard(board.id)[stack.id] ??
               const <CardItem>[])
           : stack.cards;
-      if (list.isEmpty) {
-        if (mounted) setState(() => _openCardInFlight = false);
-        return;
-      }
-      final card = list.firstWhere(
-        (c) => c.id == pending.cardId,
-        orElse: () => list.first,
-      );
+      // Nur für die Farbe. Fehlt die Karte lokal, lädt die Detailseite sie.
+      final cardIdx = list.indexWhere((c) => c.id == pending.cardId);
+      final labels = cardIdx < 0 ? const <Label>[] : list[cardIdx].labels;
       final colIdx = columns.indexOf(stack);
-      final cardIdx = list.indexOf(card);
       final bg = AppTheme.cardBg(
-          app, card.labels, colIdx < 0 ? 0 : colIdx, cardIdx < 0 ? 0 : cardIdx);
+          app, labels, colIdx < 0 ? 0 : colIdx, cardIdx < 0 ? 0 : cardIdx);
       final nav = AppNavKeys.boardNavKey.currentState ?? Navigator.of(context);
       nav.popUntil((route) => route.isFirst);
       await nav.push(
@@ -911,16 +905,13 @@ class _BoardPageState extends State<BoardPage> with TickerProviderStateMixin {
 
   deck.Column? _resolveStackForCard(
       List<deck.Column> columns, PendingCardOpen pending) {
-    if (pending.stackId != null) {
-      return columns.firstWhere(
-        (c) => c.id == pending.stackId,
-        orElse: () => columns.isNotEmpty
-            ? columns.first
-            : deck.Column(id: -1, title: '—', cards: const []),
-      );
-    }
+    // Die Liste aus dem Link kann veraltet sein: Wo die Karte jetzt liegt,
+    // geht vor.
     for (final col in columns) {
       if (col.cards.any((c) => c.id == pending.cardId)) return col;
+    }
+    for (final col in columns) {
+      if (col.id == pending.stackId) return col;
     }
     return columns.isNotEmpty ? columns.first : null;
   }
@@ -995,6 +986,8 @@ class _NewCardSheetState extends State<_NewCardSheet> {
     final l10n = L10n.of(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final label = CupertinoColors.label.resolveFrom(context);
+    // Bei großer Schrift passt der Titel nicht mehr zwischen die Knöpfe
+    final largeText = MediaQuery.textScalerOf(context).scale(10) >= 14;
     return AnimatedPadding(
       padding: EdgeInsets.only(bottom: keyboard),
       duration: DT.durationFast,
@@ -1011,35 +1004,46 @@ class _NewCardSheetState extends State<_NewCardSheet> {
           child: SafeArea(
             top: false,
             bottom: keyboard == 0,
-            child: Column(
+            child: SingleChildScrollView(
+                child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    CupertinoButton(
-                      onPressed:
-                          _saving ? null : () => Navigator.of(context).pop(),
-                      child: Text(l10n.cancel),
+                    Flexible(
+                      flex: largeText ? 1 : 0,
+                      child: CupertinoButton(
+                        onPressed:
+                            _saving ? null : () => Navigator.of(context).pop(),
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown, child: Text(l10n.cancel)),
+                      ),
                     ),
-                    Expanded(
-                      child: Text(l10n.newCard,
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: CupertinoTheme.of(context)
-                              .textTheme
-                              .navTitleTextStyle),
+                    if (!largeText)
+                      Expanded(
+                      child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(l10n.newCard,
+                              style: CupertinoTheme.of(context)
+                                  .textTheme
+                                  .navTitleTextStyle)),
                     ),
-                    CupertinoButton(
+                    Flexible(
+                      flex: largeText ? 1 : 0,
+                      child: CupertinoButton(
                       onPressed: _saving || _title.text.trim().isEmpty
                           ? null
                           : _submit,
                       child: _saving
                           ? const CupertinoActivityIndicator()
-                          : Text(l10n.addValue,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600)),
+                          : FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(l10n.addValue,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600))),
+                      ),
                     ),
                   ],
                 ),
@@ -1075,7 +1079,7 @@ class _NewCardSheetState extends State<_NewCardSheet> {
                                 .resolveFrom(context))),
                   ),
               ],
-            ),
+            )),
           ),
         ),
       ),
@@ -2528,7 +2532,10 @@ class _CardTile extends StatelessWidget {
                 child: Row(
                   children: [
                     if (due != null)
-                      Builder(builder: (context) {
+                      Expanded(
+                          child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Builder(builder: (context) {
                         // Issue #75: erledigte Karten sind nie „überfällig".
                         final isDone = done != null;
                         final now = DateTime.now();
@@ -2565,19 +2572,22 @@ class _CardTile extends StatelessWidget {
                                   size: 13,
                                   color: dueText),
                               const SizedBox(width: 4),
-                              Text(
-                                formatDue(due!),
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: dueText,
+                              Flexible(
+                                child: Text(
+                                  formatDue(due!),
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: dueText,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                         );
-                      }),
-                    const Spacer(),
+                      })))
+                    else
+                      const Spacer(),
                     if (assignees.isNotEmpty)
                       _AssigneeAvatars(
                           assignees: assignees, textColor: textColor),

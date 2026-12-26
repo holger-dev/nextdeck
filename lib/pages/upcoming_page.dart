@@ -348,46 +348,57 @@ class _UpcomingTile extends StatelessWidget {
               }),
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: Row(
-                children: [
-                  if (due != null) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: _dueFill(due!) ?? textColor.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(DT.radiusFull),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(CupertinoIcons.time,
-                              size: 13, color: _dueText(due!, textColor)),
-                          const SizedBox(width: 4),
-                          Text(
-                            formatDue(due!),
-                            style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: _dueText(due!, textColor)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  // Issue #84: Meta (Board · Stack) auch für Karten OHNE
-                  // Fälligkeit anzeigen — sonst wüsste man in der neuen
-                  // „Ohne Fälligkeit"-Sektion nicht, wo die Karte liegt.
-                  Expanded(
-                      child: Text(meta,
-                          textAlign: TextAlign.right,
+              child: Builder(builder: (context) {
+                // Issue #84: Meta (Board · Stack) auch für Karten OHNE
+                // Fälligkeit anzeigen — sonst wüsste man in der neuen
+                // „Ohne Fälligkeit"-Sektion nicht, wo die Karte liegt.
+                final where = Text(meta,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                        fontSize: 12, color: textColor.withOpacity(0.75)),
+                    overflow: TextOverflow.ellipsis);
+                final date = due;
+                if (date == null) return SizedBox(width: double.infinity, child: where);
+                final pill = Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: _dueFill(date) ?? textColor.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(DT.radiusFull),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(CupertinoIcons.time,
+                          size: 13, color: _dueText(date, textColor)),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          formatDue(date),
                           style: TextStyle(
-                              fontSize: 12,
-                              color: textColor.withOpacity(0.75)),
-                          overflow: TextOverflow.ellipsis)),
-                ],
-              ),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _dueText(date, textColor)),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+                // Bei sehr großer Schrift untereinander
+                if (MediaQuery.textScalerOf(context).scale(10) >= 18) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [pill, const SizedBox(height: 4), where],
+                  );
+                }
+                return Row(
+                  children: [
+                    pill,
+                    const SizedBox(width: 8),
+                    Expanded(child: where),
+                  ],
+                );
+              }),
             ),
           ],
         ),

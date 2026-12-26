@@ -208,16 +208,13 @@ class _RootTabsState extends State<_RootTabs> {
 
   deck.Column? _resolveStackForCard(
       List<deck.Column> columns, PendingCardOpen pending) {
-    if (pending.stackId != null) {
-      return columns.firstWhere(
-        (c) => c.id == pending.stackId,
-        orElse: () => columns.isNotEmpty
-            ? columns.first
-            : deck.Column(id: -1, title: '—', cards: const []),
-      );
-    }
+    // Die Liste aus dem Link kann veraltet sein: Wo die Karte jetzt liegt,
+    // geht vor.
     for (final col in columns) {
       if (col.cards.any((c) => c.id == pending.cardId)) return col;
+    }
+    for (final col in columns) {
+      if (col.id == pending.stackId) return col;
     }
     return columns.isNotEmpty ? columns.first : null;
   }
@@ -329,7 +326,11 @@ class _RootTabsState extends State<_RootTabs> {
                 left: 0,
                 right: 0,
                 bottom: mqBottom > 0 ? 0 : DT.spaceS,
-                child: GlassTabBar.bottom(
+                // Wie bei iOS wächst die Leiste nicht mit der Schriftgröße mit,
+                // sonst laufen die Beschriftungen ineinander.
+                child: MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1.15,
+                  child: GlassTabBar.bottom(
                   selectedIndex: currentIndex,
                   onTabSelected: handleTap,
                   indicatorColor:
@@ -359,6 +360,7 @@ class _RootTabsState extends State<_RootTabs> {
                       label: l10n.settingsTitle,
                     ),
                   ],
+                ),
                 ),
               ),
             ],

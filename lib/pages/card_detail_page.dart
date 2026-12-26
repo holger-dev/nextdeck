@@ -832,6 +832,7 @@ class _CardDetailPageState extends State<CardDetailPage> {
               .read<AppState>()
               .setCardCommentsCount(widget.cardId, _comments.length);
       } else {
+        // Angekommen, aber ohne lesbare Antwort
         await _loadComments();
         _commentCtrl.clear();
         _replyTo = null;
@@ -843,6 +844,13 @@ class _CardDetailPageState extends State<CardDetailPage> {
             _mentionCursor = null;
           });
         }
+      }
+    } catch (e) {
+      // Text stehen lassen, damit man ihn erneut senden kann
+      debugPrint('[card] comment failed: $e');
+      if (mounted) {
+        unawaited(_showSimpleInfo(
+            L10n.of(context).hint, L10n.of(context).commentFailed));
       }
     } finally {
       if (mounted)
@@ -2600,19 +2608,17 @@ attachmentType: _attachmentType(a));
           unawaited(app.refreshColumnsFor(app.activeBoard!));
       } catch (_) {}
     }
+    // Kein Ausweichen auf das Speichern der ganzen Karte: Deck ignoriert
+    // Schlagworte dort und meldet trotzdem Erfolg.
     if (!ok) {
-      // Fallback via updateCard labels field
-      final labelIds = next.map((e) => e.id).toList();
-      try {
-        ok = await _savePatch({'labels': labelIds});
-      } catch (_) {}
-    }
-    if (!ok) {
-      // Revert on failure
       setState(() {
         _card = _card!.copyWith(labels: current);
         _labelsDirty = false;
       });
+      if (mounted) {
+        unawaited(_showSimpleInfo(
+            L10n.of(context).hint, L10n.of(context).notSaved));
+      }
     }
     // sync app state columns immediately
     final boardId = widget.boardId ?? app.activeBoard?.id;
@@ -3448,6 +3454,11 @@ class _PropertyRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    // Bei sehr großer Schrift passen Name und Wert nicht nebeneinander.
+    final stacked = MediaQuery.textScalerOf(context).scale(10) >= 18;
+    final content = Align(
+        alignment: stacked ? Alignment.centerLeft : Alignment.centerRight,
+        child: value ?? const SizedBox.shrink());
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -3465,13 +3476,21 @@ class _PropertyRow extends StatelessWidget {
           children: [
             Icon(icon, size: 20, color: muted),
             const SizedBox(width: 10),
-            Text(label, style: TextStyle(color: muted)),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Align(
-                  alignment: Alignment.centerRight,
-                  child: value ?? const SizedBox.shrink()),
-            ),
+            if (stacked)
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(label, style: TextStyle(color: muted)),
+                    content,
+                  ],
+                ),
+              )
+            else ...[
+              Text(label, style: TextStyle(color: muted)),
+              const SizedBox(width: 16),
+              Expanded(child: content),
+            ],
             if (trailing != null) trailing!,
           ],
         ),
@@ -3523,10 +3542,14 @@ class _AssigneePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            user.displayName.isEmpty ? user.id : user.displayName,
-            style:
-                TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600),
+          Flexible(
+            child: Text(
+              user.displayName.isEmpty ? user.id : user.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  color: fg, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
           ),
           const SizedBox(width: 6),
           GestureDetector(

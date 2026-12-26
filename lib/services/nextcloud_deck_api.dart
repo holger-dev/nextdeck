@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show compute, debugPrint;
+import 'package:flutter/foundation.dart' show compute, debugPrint, visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import '../models/board.dart';
@@ -111,7 +111,14 @@ class NextcloudDeckApi {
   static int _prioBurst = 0; // how many priority waiters served consecutively
   static final List<Completer<void>> _prioWaiters = [];
   static final List<Completer<void>> _waiters = [];
-  static const Duration _defaultTimeout = Duration(seconds: 30);
+  @visibleForTesting
+  static Duration defaultTimeout = const Duration(seconds: 30);
+
+  // Schreibende Aufrufe probieren mehrere Adressformen durch, weil Server
+  // unterschiedlich antworten. Das gilt nur für echte Antworten: Bleibt sie
+  // aus, kann der Server die Änderung trotzdem ausgeführt haben. Nochmal
+  // senden legte dann Karten doppelt an, und bei zwei Dutzend Varianten kam
+  // der Hinweis „Nicht gespeichert" erst nach Minuten.
   // Coalesce identical stacks requests across concurrent callers (per base|user|board)
   final Map<String, Future<List<deck.Column>>> _stacksFetchFutures = {};
   final Map<String, Future<FetchStacksResult>> _stacksWithEtagFutures = {};
@@ -828,7 +835,9 @@ class NextcloudDeckApi {
           final data = _parseBodyOk(last!);
           if (data is Map) return Board.fromJson(data.cast<String, dynamic>());
         }
-      } catch (_) {}
+      } catch (_) {
+        return null; // nicht nochmal senden, siehe defaultTimeout
+      }
     }
     return null;
   }
@@ -1463,10 +1472,14 @@ class NextcloudDeckApi {
 
     for (final p in paths) {
       for (final withIndex in [false, true]) {
+        final http.Response res;
         try {
-          final res = await _send(
-              'POST', _buildUri(baseUrl, p, withIndex), headers,
+          res = await _send('POST', _buildUri(baseUrl, p, withIndex), headers,
               body: body);
+        } catch (_) {
+          return null; // nicht nochmal senden, siehe defaultTimeout
+        }
+        try {
           if (_isOk(res)) {
             final data = _parseBodyOk(res);
             final col = _parseStackResponse(data);
@@ -2016,6 +2029,7 @@ class NextcloudDeckApi {
     return const [];
   }
 
+  /// Wirft, wenn der Kommentar nicht angekommen ist.
   Future<Map<String, dynamic>?> createComment(
       String baseUrl, String user, String pass, int cardId,
       {required String message, int? parentId}) async {
@@ -2026,16 +2040,16 @@ class NextcloudDeckApi {
     };
     final body = jsonEncode({'message': message, 'parentId': parentId});
     final path = '/ocs/v2.php/apps/deck/api/v1.0/cards/$cardId/comments';
+    http.Response? last;
     for (final withIndex in [false, true]) {
-      try {
-        final res = await _send(
-            'POST', _buildUri(baseUrl, path, withIndex), headers,
-            body: body);
-        _ensureOk(res, 'Kommentar erstellen fehlgeschlagen');
-        final data = _parseBodyOk(res);
-        if (data is Map) return data.cast<String, dynamic>();
-      } catch (_) {}
+      // Netzfehler gehen an den Aufrufer, siehe defaultTimeout
+      last = await _send('POST', _buildUri(baseUrl, path, withIndex), headers,
+          body: body);
+      if (!_isOk(last)) continue;
+      final data = _parseBodyOk(last);
+      return data is Map ? data.cast<String, dynamic>() : null;
     }
+    _ensureOk(last, 'Kommentar erstellen fehlgeschlagen');
     return null;
   }
 
@@ -2831,13 +2845,12 @@ class NextcloudDeckApi {
           res = await _send(method, _buildUri(baseUrl, path, true), headers,
               body: bodyJson);
         }
+      } on TimeoutException {
+        rethrow; // siehe defaultTimeout
       } catch (_) {
-        try {
-          res = await _send(method, _buildUri(baseUrl, path, true), headers,
-              body: bodyJson);
-        } catch (_) {
-          res = null;
-        }
+        // Abgerissene Verbindung: einmal neu versuchen, dann aufgeben
+        res = await _send(method, _buildUri(baseUrl, path, true), headers,
+            body: bodyJson);
       }
       return res;
     }
@@ -3457,6 +3470,8 @@ class NextcloudDeckApi {
         if (_isOk(res) && !res.body.trimLeft().startsWith('<')) return true;
         debugPrint(
             '[NET][LABEL] $method $path${withIndex ? ' (index.php)' : ''} -> ${res.statusCode}');
+      } on TimeoutException {
+        rethrow; // siehe defaultTimeout
       } catch (e) {
         debugPrint('[NET][LABEL] $method $path -> $e');
       }
@@ -3563,6 +3578,8 @@ class NextcloudDeckApi {
             break;
           } catch (_) {}
         }
+      } on TimeoutException {
+        rethrow; // siehe defaultTimeout
       } catch (_) {}
       if (success) break;
     }
@@ -3669,6 +3686,8 @@ class NextcloudDeckApi {
               _parseBodyOk(last!);
               return;
             }
+          } on TimeoutException {
+            rethrow; // siehe defaultTimeout
           } catch (_) {}
         }
       }
@@ -3718,6 +3737,8 @@ class NextcloudDeckApi {
               _parseBodyOk(last!);
               return;
             }
+          } on TimeoutException {
+            rethrow; // siehe defaultTimeout
           } catch (_) {}
         }
       }
@@ -3981,7 +4002,11 @@ class NextcloudDeckApi {
             await _send(method, uri, headers, body: body, priority: priority);
         last = res;
         if (_isOk(res)) return res;
+      } on TimeoutException {
+        if (method == 'POST') rethrow; // siehe defaultTimeout
+        return last; // andere Adressform antwortet auch nicht schneller
       } catch (_) {
+        if (method == 'POST') rethrow;
         // try next variant
       }
     }
@@ -4058,7 +4083,7 @@ class NextcloudDeckApi {
     try {
       await _acquireSlot(priority: priority);
       final t0 = DateTime.now();
-      final to = timeout ?? _defaultTimeout;
+      final to = timeout ?? defaultTimeout;
       switch (method) {
         case 'GET':
           res = await _httpClient.get(uri, headers: headers).timeout(to);

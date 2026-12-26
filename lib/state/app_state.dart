@@ -370,10 +370,12 @@ class AppState extends ChangeNotifier {
         (() async {
           try {
             _bootSyncing = true;
-            _bootMessage = 'Verbinde und lade Boards…';
+            _bootMessage = _l10n.bootConnecting;
             notifyListeners();
+            final session = _session;
             await _sync!.initSyncOnAppStart();
-            _bootMessage = 'Bereite Ansicht vor…';
+            if (session != _session) return;
+            _bootMessage = _l10n.bootPreparing;
             notifyListeners();
             // Hydrate from cache after sync instead of refreshBoards which may override
             _hydrateFromCache();
@@ -565,7 +567,7 @@ class AppState extends ChangeNotifier {
     if (_baseUrl == null || _username == null || _password == null) return;
     try {
       _bootSyncing = true;
-      _bootMessage = 'Verbinde mit Server...';
+      _bootMessage = _l10n.bootConnecting;
       notifyListeners();
 
       _stopAutoSync();
@@ -577,15 +579,17 @@ class AppState extends ChangeNotifier {
           cache: cache);
       (_sync as SyncServiceImpl).onRateLimited = _registerRateLimit;
 
-      _bootMessage = 'Lade Boards und Daten...';
+      _bootMessage = _l10n.bootLoading;
       notifyListeners();
 
+      final session = _session;
       await _sync!.initSyncOnAppStart();
+      if (session != _session) return;
       // Ehrlichkeit statt Fake-Erfolg: merken, ob Karten einzelner Boards
       // trotz Retries nicht geladen werden konnten (Server drosselt o. ä.).
       _bootSyncFailedBoards = _sync!.lastSyncFailedBoards;
 
-      _bootMessage = 'Bereite Ansicht vor...';
+      _bootMessage = _l10n.bootPreparing;
       notifyListeners();
 
       // Hydrate from cache after sync
@@ -608,8 +612,10 @@ class AppState extends ChangeNotifier {
   /// Refresh a single board using the new sync system
   Future<void> refreshSingleBoard(int boardId) async {
     if (_localMode || _sync == null) return;
+    final session = _session;
     try {
       await _sync!.ensureBoardFresh(boardId);
+      if (session != _session) return;
       _hydrateFromCache(onlyBoardId: boardId);
       // Rebuild Upcoming view after manual board refresh
       _rebuildUpcomingCacheFromMemory();
@@ -931,6 +937,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// Sprache, die iOS für die App vorgibt (auch pro App einstellbar).
+  L10n get _l10n => L10n(Locale(_languageCode));
+
   String get _languageCode {
     final code = WidgetsBinding.instance.platformDispatcher.locale.languageCode
         .toLowerCase();
@@ -1111,7 +1119,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Zählt bei jedem Abmelden, Kontowechsel und Zurücksetzen hoch. Antworten,
+  // die zu einer früheren Sitzung gehören, werden verworfen — sonst tauchten
+  // Boards des alten Kontos nach dem Abmelden wieder auf.
+  int _session = 0;
+
   void _clearAllServerCaches() {
+    _session++;
     try {
       _stopAutoSync();
       // Clear persisted keys
@@ -1122,8 +1136,6 @@ class AppState extends ChangeNotifier {
               k == 'activeBoardId' ||
               k == 'hiddenBoards' ||
               k == 'upcoming_cache' ||
-              k == 'etag_boards_details' ||
-              k == 'etag_boards_list' ||
               // Notification-Bookkeeping ist serverspezifisch — bei
               // Server-Wechsel müssen die „kennen wir schon"-Sets weg,
               // sonst werden Notifications des neuen Servers
@@ -1134,7 +1146,7 @@ class AppState extends ChangeNotifier {
           }
           if (k.startsWith('columns_') ||
               k.startsWith('stacks_') ||
-              k.startsWith('etag_stacks_') ||
+              k.startsWith('etag_') ||
               k.startsWith('board_members_') ||
               k.startsWith('board_lastmod_') ||
               k.startsWith('board_lastmod_prev_')) {
@@ -1148,6 +1160,8 @@ class AppState extends ChangeNotifier {
       _columnsByBoard.clear();
       _hiddenBoards.clear();
       _boardMemberCount.clear();
+      _archivedCardsByBoard.clear();
+      _archivedCardsLoading.clear();
       _cardCommentsCount.clear();
       _cardAttachmentsCount.clear();
       _stackLoaded.clear();
@@ -1258,6 +1272,7 @@ class AppState extends ChangeNotifier {
     if (_baseUrl == null || _username == null || _password == null) return;
 
     final detailsEtagKey = 'etag_boards_details';
+    final session = _session;
 
     FetchBoardsDetailsResult res;
     try {
@@ -1266,12 +1281,14 @@ class AppState extends ChangeNotifier {
       res = await api.fetchBoardsWithDetailsEtag(
           _baseUrl!, _username!, _password!,
           ifNoneMatch: prevDetailsEtag);
+      if (session != _session) return;
       if (res.notModified && (_boards.isEmpty || _columnsByBoard.isEmpty)) {
         res = await api.fetchBoardsWithDetailsEtag(
             _baseUrl!, _username!, _password!,
             ifNoneMatch: null);
       }
     } catch (_) {
+      if (session != _session) return;
       await _ensureActiveBoardValid();
       _rebuildUpcomingCacheFromMemory();
       unawaited(_updateWidgetData());
@@ -1279,6 +1296,7 @@ class AppState extends ChangeNotifier {
       return;
     }
 
+    if (session != _session) return;
     if (res.notModified) {
       await _ensureActiveBoardValid();
       _rebuildUpcomingCacheFromMemory();
@@ -1621,6 +1639,9 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  Future<void> handleDeepLink(Uri uri) => _handleDeepLink(uri);
+
   Future<void> _handleDeepLink(Uri uri) async {
     final action = uri.host.isNotEmpty
         ? uri.host
@@ -1843,6 +1864,7 @@ class AppState extends ChangeNotifier {
     final etagKey = 'etag_board_details_${board.id}';
     final prevEtag = cache.get(etagKey) as String?;
     final ifNoneMatch = forceNetwork ? null : prevEtag;
+    final session = _session;
 
     FetchStacksResult res;
     try {
@@ -1855,9 +1877,10 @@ class AppState extends ChangeNotifier {
         priority: isActive,
       );
     } catch (e) {
-      _lastError = e.toString();
+      if (session == _session) _lastError = e.toString();
       return false;
     }
+    if (session != _session) return false;
 
     if (res.notModified) {
       _lastError =
@@ -1867,7 +1890,9 @@ class AppState extends ChangeNotifier {
 
     final merged = List<deck.Column>.from(res.columns);
 
-    // Preserve cards from protected stacks OR when server returns empty cards
+    // Listen mit frischen lokalen Änderungen behalten ihre Karten. Eine leere
+    // Liste vom Server gilt: Deck lässt das Feld `cards` nur weg, wenn die
+    // Liste leer ist. Früher blieben woanders gelöschte Karten hier stehen.
     final existingCols = _columnsByBoard[board.id];
     if (existingCols != null) {
       for (int i = 0; i < merged.length; i++) {
@@ -1877,21 +1902,13 @@ class AppState extends ChangeNotifier {
           orElse: () => newStack,
         );
 
-        // Keep local cards if:
-        // 1. Stack is protected (recent local changes)
-        // 2. Server returned empty cards but we have cards locally
-        if (existingStack.id == newStack.id) {
-          final shouldKeepLocal = _isStackProtected(board.id, newStack.id) ||
-              (newStack.cards.isEmpty && existingStack.cards.isNotEmpty);
-
-          if (shouldKeepLocal) {
-            merged[i] = deck.Column(
-              id: newStack.id,
-              title: newStack.title,
-              cards: existingStack.cards, // Keep local cards
-              order: newStack.order,
-            );
-          }
+        if (_isStackProtected(board.id, newStack.id)) {
+          merged[i] = deck.Column(
+            id: newStack.id,
+            title: newStack.title,
+            cards: existingStack.cards,
+            order: newStack.order,
+          );
         }
       }
     }
@@ -2658,9 +2675,11 @@ class AppState extends ChangeNotifier {
     if (_archivedCardsLoading.contains(boardId)) return;
     _archivedCardsLoading.add(boardId);
     notifyListeners();
+    final session = _session;
     try {
       final stacks = await api.fetchArchivedStacks(
           _baseUrl!, _username!, _password!, boardId);
+      if (session != _session) return;
       final map = <int, List<CardItem>>{};
       for (final c in stacks) {
         map[c.id] = c.cards;
@@ -2669,8 +2688,10 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     } catch (_) {
     } finally {
-      _archivedCardsLoading.remove(boardId);
-      notifyListeners();
+      if (session == _session) {
+        _archivedCardsLoading.remove(boardId);
+        notifyListeners();
+      }
     }
   }
 
@@ -2854,7 +2875,7 @@ class AppState extends ChangeNotifier {
     }
     cache.put('activity_seen_keys', current.toList());
     if (seedOnly || newHits.isEmpty) return;
-    final l10n = L10n(Locale(_languageCode));
+    final l10n = _l10n;
     for (final hit in newHits.take(5)) {
       await _notifications.showActivityNotification(
         id: hit.cardId * 100 + (hit.type == 'assigned' ? 41 : 42),
